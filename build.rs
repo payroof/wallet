@@ -38,10 +38,14 @@ fn embed_logos(root: &Path, out: &Path) {
                 .unwrap_or_else(|| panic!("{id} declares no logo"));
             let safe = Path::new(logo)
                 .components()
-                .all(|part| matches!(part, Component::Normal(_)));
+                .all(|part| matches!(part, Component::Normal(_)))
+                // Portable on every file system and accepted by crates.io (no `:`).
+                && logo.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_./".contains(&b)
+                });
             assert!(
                 safe && Path::new(logo).extension().is_some_and(|ext| ext == "svg"),
-                "{id}: logo must be a relative .svg path under assets/icons"
+                "{id}: logo must be a relative .svg path under assets/icons of [a-z0-9-_./]"
             );
             references.insert(logo.to_string());
         }

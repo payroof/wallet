@@ -18,7 +18,7 @@
       "enabled": true,
       "explorer": "https://etherscan.io",
       "color": "#627EEA",
-      "logo": "eip155:1/icon.svg"
+      "logo": "eip155-1/icon.svg"
     },
     {
       "id": "eip155:8453",
@@ -38,7 +38,7 @@
       "enabled": true,
       "explorer": "https://basescan.org",
       "color": "#0052FF",
-      "logo": "eip155:8453/icon.svg"
+      "logo": "eip155-8453/icon.svg"
     },
     {
       "id": "eip155:137",
@@ -58,7 +58,7 @@
       "enabled": true,
       "explorer": "https://polygonscan.com",
       "color": "#8247E5",
-      "logo": "eip155:137/icon.svg"
+      "logo": "eip155-137/icon.svg"
     },
     {
       "id": "eip155:42161",
@@ -78,7 +78,7 @@
       "enabled": true,
       "explorer": "https://arbiscan.io",
       "color": "#28A0F0",
-      "logo": "eip155:42161/icon.svg"
+      "logo": "eip155-42161/icon.svg"
     },
     {
       "id": "eip155:56",
@@ -98,7 +98,7 @@
       "enabled": true,
       "explorer": "https://bscscan.com",
       "color": "#D99A00",
-      "logo": "eip155:56/icon.svg"
+      "logo": "eip155-56/icon.svg"
     }
   ],
   "assets": [
@@ -114,7 +114,7 @@
         "field": "ethereum.usd"
       },
       "color": "#627EEA",
-      "logo": "eip155:1/slip44:60/icon.svg"
+      "logo": "eip155-1/slip44-60/icon.svg"
     },
     {
       "id": "eip155:1/erc20:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
@@ -128,7 +128,7 @@
         "field": "usd-coin.usd"
       },
       "color": "#2775CA",
-      "logo": "eip155:1/erc20:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48/icon.svg"
+      "logo": "eip155-1/erc20-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48/icon.svg"
     },
     {
       "id": "eip155:1/erc20:0xdac17f958d2ee523a2206206994597c13d831ec7",
@@ -142,7 +142,7 @@
         "field": "tether.usd"
       },
       "color": "#26A17B",
-      "logo": "eip155:1/erc20:0xdac17f958d2ee523a2206206994597c13d831ec7/icon.svg"
+      "logo": "eip155-1/erc20-0xdac17f958d2ee523a2206206994597c13d831ec7/icon.svg"
     },
     {
       "id": "eip155:1/erc20:0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
@@ -156,7 +156,7 @@
         "field": "weth.usd"
       },
       "color": "#EB4D8C",
-      "logo": "eip155:1/erc20:0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2/icon.svg"
+      "logo": "eip155-1/erc20-0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2/icon.svg"
     },
     {
       "id": "eip155:8453/slip44:60",
@@ -170,7 +170,7 @@
         "field": "ethereum.usd"
       },
       "color": "#3B6FE0",
-      "logo": "eip155:8453/slip44:60/icon.svg"
+      "logo": "eip155-8453/slip44-60/icon.svg"
     },
     {
       "id": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
@@ -184,7 +184,7 @@
         "field": "usd-coin.usd"
       },
       "color": "#2775CA",
-      "logo": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913/icon.svg"
+      "logo": "eip155-8453/erc20-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913/icon.svg"
     },
     {
       "id": "eip155:137/slip44:966",
@@ -198,7 +198,7 @@
         "field": "polygon-ecosystem-token.usd"
       },
       "color": "#8247E5",
-      "logo": "eip155:137/slip44:966/icon.svg"
+      "logo": "eip155-137/slip44-966/icon.svg"
     },
     {
       "id": "eip155:137/erc20:0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",
@@ -212,7 +212,7 @@
         "field": "usd-coin.usd"
       },
       "color": "#2775CA",
-      "logo": "eip155:137/erc20:0x3c499c542cef5e3811e1192ce70d8cc03d5c3359/icon.svg"
+      "logo": "eip155-137/erc20-0x3c499c542cef5e3811e1192ce70d8cc03d5c3359/icon.svg"
     },
     {
       "id": "eip155:42161/slip44:60",
@@ -226,7 +226,7 @@
         "field": "ethereum.usd"
       },
       "color": "#3F4A8A",
-      "logo": "eip155:42161/slip44:60/icon.svg"
+      "logo": "eip155-42161/slip44-60/icon.svg"
     },
     {
       "id": "eip155:42161/erc20:0xaf88d065e77c8cc2239327c5edb3a432268e5831",
@@ -240,7 +240,7 @@
         "field": "usd-coin.usd"
       },
       "color": "#2775CA",
-      "logo": "eip155:42161/erc20:0xaf88d065e77c8cc2239327c5edb3a432268e5831/icon.svg"
+      "logo": "eip155-42161/erc20-0xaf88d065e77c8cc2239327c5edb3a432268e5831/icon.svg"
     },
     {
       "id": "eip155:56/slip44:714",
@@ -254,7 +254,7 @@
         "field": "binancecoin.usd"
       },
       "color": "#D99A00",
-      "logo": "eip155:56/slip44:714/icon.svg"
+      "logo": "eip155-56/slip44-714/icon.svg"
     }
   ],
   "apiOrigin": "https://api.payroof.top",
@@ -267,7 +267,7 @@
         "transaction_mode": "eip1559",
         "enabled": false,
         "color": "#5B6B85",
-        "logo": "eip155:31337/icon.svg"
+        "logo": "eip155-31337/icon.svg"
       }
     ],
     "assets": [
@@ -279,7 +279,7 @@
         "decimals": 18,
         "name": "Test Ether",
         "color": "#8A94A8",
-        "logo": "eip155:31337/slip44:60/icon.svg"
+        "logo": "eip155-31337/slip44-60/icon.svg"
       },
       {
         "id": "eip155:31337/erc20:0x5fbdb2315678afecb367f032d93f642f64180aa3",
@@ -289,7 +289,7 @@
         "decimals": 6,
         "name": "Payroof Test TEST",
         "color": "#7C8BA1",
-        "logo": "eip155:31337/erc20:0x5fbdb2315678afecb367f032d93f642f64180aa3/icon.svg"
+        "logo": "eip155-31337/erc20-0x5fbdb2315678afecb367f032d93f642f64180aa3/icon.svg"
       },
       {
         "id": "eip155:31337/erc20:0xdc64a140aa3e981100a9beca4e685f962f0cf6c9",
@@ -303,7 +303,7 @@
           "field": "usd-coin.usd"
         },
         "color": "#2775CA",
-        "logo": "eip155:31337/erc20:0xdc64a140aa3e981100a9beca4e685f962f0cf6c9/icon.svg"
+        "logo": "eip155-31337/erc20-0xdc64a140aa3e981100a9beca4e685f962f0cf6c9/icon.svg"
       },
       {
         "id": "eip155:31337/erc20:0x2279b7a0a67db372996a5fab50d91eaa73d2ebe6",
@@ -317,7 +317,7 @@
           "field": "dai.usd"
         },
         "color": "#F5AC37",
-        "logo": "eip155:31337/erc20:0x2279b7a0a67db372996a5fab50d91eaa73d2ebe6/icon.svg"
+        "logo": "eip155-31337/erc20-0x2279b7a0a67db372996a5fab50d91eaa73d2ebe6/icon.svg"
       }
     ]
   }

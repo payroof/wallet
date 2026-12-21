@@ -3,6 +3,14 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog, and the project follows Semantic Versioning.
 
+## [0.4.1] - 2026-12-22
+
+### Fixed
+
+- The crate could not be published: logo paths under `assets/icons` contained `:`, which
+  crates.io refuses. Logos now use portable names (`eip155-1/erc20-0x…/icon.svg`), and the
+  build rejects any logo path outside `[a-z0-9-_./]`.
+
 ## [0.4.0] - 2026-12-21
 
 ### Added
