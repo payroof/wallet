@@ -3,6 +3,10 @@
     clippy::needless_pass_by_value,
     reason = "UniFFI-exported functions must take owned arguments, so the signatures cannot borrow"
 )]
+mod amount;
+mod send;
+pub use send::SendJournal;
+
 use crate::{state::UnlockSession, vault::Vault};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
@@ -72,10 +76,8 @@ struct Inner {
     vault: Vault,
     session: UnlockSession,
     projects: crate::projects::Projects,
-    plan: Option<crate::send::PlanState>,
+    send: send::State,
 }
-/// An account's `(path, address)` pairs, as a send reads them.
-type SendAccount = Vec<(String, String)>;
 impl Wallet {
     /// What a network request needs: the endpoint resolved (provider keys inside) and
     /// the addresses of `paths`. The lock is released before the request is sent, so
@@ -124,42 +126,22 @@ impl Wallet {
     }
     /// The API client of a connected project, built from a copy of its credential.
     /// None when this device holds no credential for it.
-    fn api(&self, origin: &str, project: &str) -> anyhow::Result<Option<crate::api::Api>> {
+    fn api(&self, origin: &str, project: &str) -> anyhow::Result<Option<crate::payroof::api::Api>> {
         let s = self.secrets()?;
-        let normalized = crate::api::origin(origin, local_development())?;
+        let normalized = crate::payroof::api::origin(origin, local_development())?;
         s.credentials
             .get(&format!("{normalized}#{project}"))
             .map(|c| {
-                crate::api::Api::new(origin, c.token.clone(), c.origin_pin, local_development())
+                crate::payroof::api::Api::new(
+                    origin,
+                    c.token.clone(),
+                    c.origin_pin,
+                    local_development(),
+                )
             })
             .transpose()
     }
-    /// A send's account, `(path, address)` pairs, with the endpoint it is read through.
-    /// Only the account's own paths (kept here, never the host's) are used.
-    fn send_account(
-        &self,
-        endpoint: &str,
-        request: &crate::send::Request,
-    ) -> anyhow::Result<(Zeroizing<String>, SendAccount)> {
-        let paths: Vec<String> = {
-            let i = self
-                .inner
-                .lock()
-                .map_err(|_| anyhow::anyhow!("state unavailable"))?;
-            i.projects
-                .visible
-                .iter()
-                .find(|p| p.slot == request.slot)
-                .ok_or_else(|| anyhow::anyhow!("unknown project"))?
-                .paths
-                .iter()
-                .cloned()
-                .collect()
-        };
-        let (endpoint, addresses) = self.request(endpoint, &request.chain, &paths)?;
-        Ok((endpoint, paths.into_iter().zip(addresses).collect()))
-    }
-    fn connected(&self, origin: &str, project: &str) -> anyhow::Result<crate::api::Api> {
+    fn connected(&self, origin: &str, project: &str) -> anyhow::Result<crate::payroof::api::Api> {
         self.api(origin, project)?
             .ok_or_else(|| anyhow::anyhow!("project not connected"))
     }
@@ -178,7 +160,7 @@ impl Wallet {
                     } else {
                         serde_json::from_str(&public_json)?
                     },
-                    plan: None,
+                    send: send::State::default(),
                 }),
             }))
         })())
@@ -202,7 +184,7 @@ impl Wallet {
                     vault,
                     session: UnlockSession::default(),
                     projects: crate::projects::Projects::default(),
-                    plan: None,
+                    send: send::State::default(),
                 }),
             }))
         })())
@@ -242,7 +224,7 @@ impl Wallet {
     pub fn lock(&self) {
         if let Ok(mut i) = self.inner.lock() {
             i.session.lock();
-            i.plan = None;
+            i.send.end();
         }
     }
     pub fn vault_json(&self) -> Result<String, WalletError> {
@@ -408,7 +390,7 @@ impl Wallet {
             let runtime = crate::runtime()?;
             let development = local_development();
             let (result, recovered) = runtime.block_on(async {
-                match crate::api::register(
+                match crate::payroof::api::register(
                     &origin,
                     &project,
                     &s.words,
@@ -418,10 +400,16 @@ impl Wallet {
                 )
                 .await
                 {
-                    Err(error) if crate::api::is_conflict(&error) => {
-                        crate::api::recover(&origin, &s.words, &s.passphrase, slot, development)
-                            .await
-                            .map(|result| (result, true))
+                    Err(error) if crate::payroof::api::is_conflict(&error) => {
+                        crate::payroof::api::recover(
+                            &origin,
+                            &s.words,
+                            &s.passphrase,
+                            slot,
+                            development,
+                        )
+                        .await
+                        .map(|result| (result, true))
                     }
                     other => other.map(|result| (result, false)),
                 }
@@ -437,9 +425,9 @@ impl Wallet {
             let token = result["token"]
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("missing token"))?;
-            let normalized = crate::api::origin(&origin, development)?;
-            let pin = crate::api::Api::pin(&origin, development)?;
-            let api = crate::api::Api::new(&origin, token.into(), pin, development)?;
+            let normalized = crate::payroof::api::origin(&origin, development)?;
+            let pin = crate::payroof::api::Api::pin(&origin, development)?;
+            let api = crate::payroof::api::Api::new(&origin, token.into(), pin, development)?;
             let root = crate::derivation::watch(&s.words, &s.passphrase, slot)?;
             runtime.block_on(api.verify_root(&project, &root))?;
             self.update(|s| {
@@ -462,14 +450,15 @@ impl Wallet {
         allow: bool,
     ) -> Result<String, WalletError> {
         checked((|| {
-            let (origin, id) = crate::pairing::parse_with_development(&link, local_development())?;
+            let (origin, id) =
+                crate::payroof::pairing::parse_with_development(&link, local_development())?;
             let runtime = crate::runtime()?;
             if !allow {
                 return runtime
                     .block_on(async {
-                        crate::api::bounded_json(
-                            crate::api::client()?
-                                .get(crate::api::Route::Pairing(&id).url(&origin))
+                        crate::http::bounded_json(
+                            crate::http::client()?
+                                .get(crate::payroof::api::Route::Pairing(&id).url(&origin))
                                 .send()
                                 .await?
                                 .error_for_status()?,
@@ -518,7 +507,7 @@ impl Wallet {
     /// on the API and can be reconnected later through recovery.
     pub fn disconnect(&self, origin: String, project: String) -> Result<(), WalletError> {
         checked((|| {
-            let normalized = crate::api::origin(&origin, local_development())?;
+            let normalized = crate::payroof::api::origin(&origin, local_development())?;
             self.update(|s| {
                 if let Some(mut credential) =
                     s.credentials.remove(&format!("{normalized}#{project}"))
@@ -561,15 +550,16 @@ impl Wallet {
     ) -> Result<String, WalletError> {
         checked((|| {
             let api = self.connected(&origin, &project)?;
-            let stor = crate::api::origin(&stor, local_development())?;
-            let url = crate::api::Route::Project(&project)
-                .url(&crate::api::origin(&origin, local_development())?);
+            let stor = crate::payroof::api::origin(&stor, local_development())?;
+            let url = crate::payroof::api::Route::Project(&project)
+                .url(&crate::payroof::api::origin(&origin, local_development())?);
             crate::runtime()?.block_on(async {
-                if !crate::stor::valid_subdomain(&subdomain) {
+                if !crate::payroof::stor::valid_subdomain(&subdomain) {
                     return Ok(serde_json::json!({"error": "invalid_subdomain"}).to_string());
                 }
                 let (grant, key) = store_grant(&api, &project, &subdomain).await?;
-                let result = crate::stor::create(&stor, &subdomain, &source, &url, &key).await;
+                let result =
+                    crate::payroof::stor::create(&stor, &subdomain, &source, &url, &key).await;
                 if !result.as_ref().is_ok_and(|v| v.get("url").is_some())
                     && let Some(id) = grant["id"].as_str()
                 {
@@ -591,12 +581,12 @@ impl Wallet {
     ) -> Result<String, WalletError> {
         checked((|| {
             anyhow::ensure!(
-                crate::stor::valid_subdomain(&subdomain),
+                crate::payroof::stor::valid_subdomain(&subdomain),
                 "invalid store address"
             );
             let api = self.connected(&origin, &project)?;
-            let url = crate::api::Route::Project(&project)
-                .url(&crate::api::origin(&origin, local_development())?);
+            let url = crate::payroof::api::Route::Project(&project)
+                .url(&crate::payroof::api::origin(&origin, local_development())?);
             let (_, key) = crate::runtime()?.block_on(store_grant(&api, &project, &subdomain))?;
             Ok(serde_json::json!({"url": url, "key": key.as_str()}).to_string())
         })())
@@ -612,38 +602,50 @@ impl Wallet {
             crate::runtime()?.block_on(api.revoke_grant(&project, &id))
         })())
     }
+    /// Reads one page of the project's payment addresses (`scope` is `all` or `confirmed`)
+    /// and moves the account's feed forward. The addresses themselves are not kept, only
+    /// how far the feed was read, so any number of them costs the same. Returns
+    /// `{"added", "next_index", "more"}`: how many addresses lie beyond those known, one
+    /// past the highest index seen, and whether another page waits.
     pub fn sync(
         &self,
         origin: String,
         project: String,
         slot: u32,
-        imported_json: String,
         scope: String,
     ) -> Result<String, WalletError> {
         checked((|| {
             let api = self.connected(&origin, &project)?;
+            let source = format!(
+                "{}#{project}",
+                crate::payroof::api::origin(&origin, local_development())?
+            );
             let s = self.secrets()?;
             let root = crate::derivation::watch(&s.words, &s.passphrase, slot)?;
-            let mut imported: crate::path_source::Imported = if imported_json.is_empty() {
-                crate::path_source::Imported::default()
-            } else {
-                serde_json::from_str(&imported_json)?
+            drop(s);
+            let cursor = {
+                let mut i = self
+                    .inner
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("state unavailable"))?;
+                let feed = i.projects.payments_mut(slot)?;
+                feed.bind(&source);
+                feed.cursor(&scope)?.map(str::to_owned)
             };
             let runtime = crate::runtime()?;
             runtime.block_on(api.verify_root(&project, &root))?;
-            let cursor = if scope == "all" {
-                imported.all_cursor.as_deref()
-            } else {
-                imported.confirmed_cursor.as_deref()
-            };
-            let (page, cursor, _) = runtime.block_on(api.paths(&project, &scope, cursor))?;
-            imported.apply(&root.path, &scope, &page, cursor, &s.words, &s.passphrase)?;
-            self.inner
+            let (page, cursor, more) =
+                runtime.block_on(api.paths(&project, &scope, cursor.as_deref()))?;
+            let mut i = self
+                .inner
                 .lock()
-                .map_err(|_| anyhow::anyhow!("state unavailable"))?
-                .projects
-                .add_payment_paths(slot, imported.addresses.keys())?;
-            Ok(serde_json::to_string(&imported)?)
+                .map_err(|_| anyhow::anyhow!("state unavailable"))?;
+            let feed = i.projects.payments_mut(slot)?;
+            let added = feed.apply(&source, &root.path, &scope, &page, cursor)?;
+            Ok(serde_json::json!({
+                "added": added, "next_index": feed.next_index(), "more": more
+            })
+            .to_string())
         })())
     }
     /// Stores a provider key in the vault, or removes it when `key` is nil. The key is
@@ -692,8 +694,8 @@ impl Wallet {
         checked((|| {
             let (endpoint, _) = self.request(&endpoint, &chain, &[])?;
             crate::networks::validate_rpc(&endpoint, local_development())?;
-            let http = crate::api::client()?;
-            crate::runtime()?.block_on(crate::balance::check_chain(&http, &endpoint, &chain))
+            let http = crate::http::client()?;
+            crate::runtime()?.block_on(crate::rpc::check_chain(&http, &endpoint, &chain))
         })())
     }
     /// A token contract's own symbol, name and decimals, to prefill Add token. Read-only.
@@ -748,148 +750,6 @@ impl Wallet {
                 "source": outcome.source,
             })
             .to_string())
-        })())
-    }
-    /// Plans a send from the addresses of one account: which of them fund it and who
-    /// pays the gas. Only the account's own paths (kept here, never the host's) are used.
-    /// Returns `{"plan": …}` or `{"problem": …}`. Nothing is signed.
-    pub fn plan_send(
-        &self,
-        endpoint: String,
-        request_json: String,
-        legacy: bool,
-    ) -> Result<String, WalletError> {
-        checked((|| {
-            let request: crate::send::Request = serde_json::from_str(&request_json)?;
-            let (endpoint, account) = self.send_account(&endpoint, &request)?;
-            let created = crate::runtime()?.block_on(crate::send::create(
-                &endpoint,
-                &request,
-                &account,
-                crate::spending::Mode::from_legacy(legacy),
-                local_development(),
-            ))?;
-            let mut i = self
-                .inner
-                .lock()
-                .map_err(|_| anyhow::anyhow!("state unavailable"))?;
-            i.session.key()?;
-            match created {
-                crate::send::Created::Plan(state) => {
-                    let review = serde_json::json!({"plan": state.review()}).to_string();
-                    i.plan = Some(*state);
-                    Ok(review)
-                }
-                crate::send::Created::Problem(problem) => {
-                    i.plan = None;
-                    Ok(format!("{{\"problem\":{problem}}}"))
-                }
-            }
-        })())
-    }
-    /// The most the account can send of the request's asset, as Review would plan it:
-    /// for the network's coin, every address's balance less the fee of its own
-    /// transfer. For a token, its whole balance. `to` may be empty (any recipient costs
-    /// the same). `amount` is ignored. Returns `{"maximum": "<atomic>"}`. Nothing is kept.
-    pub fn send_maximum(
-        &self,
-        endpoint: String,
-        request_json: String,
-        legacy: bool,
-    ) -> Result<String, WalletError> {
-        checked((|| {
-            let mut request: crate::send::Request = serde_json::from_str(&request_json)?;
-            let (endpoint, account) = self.send_account(&endpoint, &request)?;
-            let Some((_, first)) = account.first() else {
-                return Ok(serde_json::json!({"maximum": "0"}).to_string());
-            };
-            if request.to.trim().is_empty() {
-                request.to.clone_from(first);
-            }
-            // More than anything can hold: the planner answers with what is spendable.
-            request.amount = ((num_bigint::BigUint::from(1u8) << 256u32) - 1u8).to_string();
-            let created = crate::runtime()?.block_on(crate::send::create(
-                &endpoint,
-                &request,
-                &account,
-                crate::spending::Mode::from_legacy(legacy),
-                local_development(),
-            ))?;
-            let maximum = match created {
-                crate::send::Created::Problem(problem) => {
-                    let problem: serde_json::Value = serde_json::from_str(&problem)?;
-                    match problem["code"].as_str() {
-                        Some("insufficient_funds") => problem["held"]
-                            .as_str()
-                            .ok_or_else(|| anyhow::anyhow!("invalid problem"))?
-                            .to_string(),
-                        Some("no_addresses") => "0".into(),
-                        _ => anyhow::bail!("no maximum"),
-                    }
-                }
-                crate::send::Created::Plan(_) => anyhow::bail!("no maximum"),
-            };
-            Ok(serde_json::json!({"maximum": maximum}).to_string())
-        })())
-    }
-    /// The user's decision on the reviewed plan. `false` discards it.
-    pub fn confirm_plan(&self, allow: bool) -> Result<(), WalletError> {
-        checked((|| {
-            let mut i = self
-                .inner
-                .lock()
-                .map_err(|_| anyhow::anyhow!("state unavailable"))?;
-            i.session.key()?;
-            if !allow {
-                i.plan = None;
-                return Ok(());
-            }
-            i.plan
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("missing review"))?
-                .confirm();
-            Ok(())
-        })())
-    }
-    /// Signs and broadcasts one step of the confirmed plan. Returns its transaction hash.
-    /// Steps run in order. The plan ends with its last step, on any failure, or when the
-    /// wallet locks. Only a step whose dependency is not mined yet may be asked again.
-    pub fn execute_step(&self, index: u32) -> Result<String, WalletError> {
-        checked((|| {
-            // The plan is taken out while the network is used, so no other call can
-            // run it at the same time. The lock is not held meanwhile.
-            let (mut state, secrets) = {
-                let mut i = self
-                    .inner
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("state unavailable"))?;
-                let secrets = read(&mut i)?;
-                let state = i
-                    .plan
-                    .take()
-                    .ok_or_else(|| anyhow::anyhow!("missing review"))?;
-                (state, secrets)
-            };
-            let result = crate::runtime()?.block_on(state.execute(
-                index as usize,
-                &secrets.words,
-                &secrets.passphrase,
-            ));
-            drop(secrets);
-            let keep = match &result {
-                Ok(_) => !state.finished(),
-                Err(error) => error.is::<crate::send::Pending>(),
-            };
-            if keep {
-                let mut i = self
-                    .inner
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("state unavailable"))?;
-                if i.session.key().is_ok() && i.plan.is_none() {
-                    i.plan = Some(state);
-                }
-            }
-            result
         })())
     }
     pub fn rename_project(&self, slot: u32, label: String) -> Result<(), WalletError> {
@@ -948,11 +808,11 @@ pub fn default_configuration() -> String {
 /// A key for a store's Payments tab, named after the store: it can only create payment
 /// addresses (references, paths) and their notifications (webhooks), never spend.
 async fn store_grant(
-    api: &crate::api::Api,
+    api: &crate::payroof::api::Api,
     project: &str,
     subdomain: &str,
 ) -> anyhow::Result<(serde_json::Value, Zeroizing<String>)> {
-    let permissions = crate::stor::PERMISSIONS.map(String::from);
+    let permissions = crate::payroof::stor::PERMISSIONS.map(String::from);
     let grant = api
         .create_grant(project, &format!("Stor {subdomain}"), &permissions)
         .await?;
@@ -970,9 +830,9 @@ async fn store_grant(
 #[uniffi::export]
 pub fn stor_info(stor: String) -> Result<String, WalletError> {
     checked((|| {
-        let origin = crate::api::origin(&stor, local_development())?;
+        let origin = crate::payroof::api::origin(&stor, local_development())?;
         Ok(crate::runtime()?
-            .block_on(crate::stor::info(&origin))?
+            .block_on(crate::payroof::stor::info(&origin))?
             .to_string())
     })())
 }
@@ -997,8 +857,7 @@ pub fn verify_provider_key(provider: String, key: String) -> Result<(), WalletEr
 #[uniffi::export]
 pub fn rpc_providers(chain: String) -> Vec<String> {
     crate::providers::chain_number(&chain)
-        .map(crate::providers::rpc_providers)
-        .unwrap_or_default()
+        .map_or_else(|_| Vec::new(), crate::providers::rpc_providers)
         .into_iter()
         .map(String::from)
         .collect()
@@ -1008,22 +867,22 @@ pub fn rpc_providers(chain: String) -> Vec<String> {
 /// for display.
 #[uniffi::export]
 pub fn history_sources(chain: String, keys: Vec<String>) -> Vec<String> {
-    crate::providers::chain_number(&chain)
-        .map(|number| {
+    crate::providers::chain_number(&chain).map_or_else(
+        |_| Vec::new(),
+        |number| {
             let presets = crate::providers::preset_providers(number);
             crate::history::sources(number, |id| {
                 keys.iter().any(|k| k == id) || presets.contains(&id)
             })
-        })
-        .unwrap_or_default()
+        },
+    )
 }
 /// Providers with a built-in key for a chain: their endpoints work without a key of
 /// the user's own. The keys themselves stay in the core.
 #[uniffi::export]
 pub fn preset_providers(chain: String) -> Vec<String> {
     crate::providers::chain_number(&chain)
-        .map(crate::providers::preset_providers)
-        .unwrap_or_default()
+        .map_or_else(|_| Vec::new(), crate::providers::preset_providers)
         .into_iter()
         .map(String::from)
         .collect()
@@ -1050,9 +909,9 @@ pub struct PairingLinkFormat {
 #[uniffi::export]
 pub fn pairing_link_format() -> PairingLinkFormat {
     PairingLinkFormat {
-        path_prefix: crate::pairing::path_prefix(),
-        id_prefix: crate::pairing::ID_PREFIX.into(),
-        id_length: u32::try_from(crate::pairing::ID_LENGTH).unwrap_or(u32::MAX),
+        path_prefix: crate::payroof::pairing::path_prefix(),
+        id_prefix: crate::payroof::pairing::ID_PREFIX.into(),
+        id_length: u32::try_from(crate::payroof::pairing::ID_LENGTH).unwrap_or(u32::MAX),
     }
 }
 #[uniffi::export]
@@ -1074,7 +933,7 @@ mod local_tests {
         assert!(wallet.recovery_words("123456".into()).is_err());
     }
     #[test]
-    fn projects_are_renamed_and_a_plan_needs_an_unlocked_wallet() {
+    fn projects_are_renamed_and_a_send_needs_an_unlocked_wallet() {
         let wallet =
             super::Wallet::create(super::generate_mnemonic().unwrap(), "123456".into()).unwrap();
         wallet.unlock("123456".into()).unwrap();
@@ -1086,27 +945,33 @@ mod local_tests {
         }
         assert!(wallet.rename_project(slot + 1, "Other".into()).is_err());
         wallet.rename_project(slot, "é".repeat(100)).unwrap();
-        // No plan yet: nothing to confirm or run. Discarding is always fine.
-        assert!(wallet.confirm_plan(true).is_err());
-        assert!(wallet.execute_step(0).is_err());
-        wallet.confirm_plan(false).unwrap();
-        let request = |slot: u32| {
+        // No send yet: nothing to plan, confirm or run. Discarding is always fine.
+        assert!(
+            wallet
+                .send_plan(
+                    r#"{"to":"0x00000000000000000000000000000000000000ee","all":true}"#.into()
+                )
+                .is_err()
+        );
+        assert!(wallet.send_confirm(true).is_err());
+        wallet.send_confirm(false).unwrap();
+        let open = |slot: u32| {
             format!(
-                r#"{{"chain":"eip155:1","asset":"eip155:1/slip44:60","to":"0x00000000000000000000000000000000000000ee","amount":"1","slot":{slot}}}"#
+                r#"{{"chain":"eip155:1","asset":"eip155:1/slip44:60","decimals":18,"slot":{slot}}}"#
             )
         };
         assert!(
             wallet
-                .plan_send("https://rpc.example".into(), request(slot + 1), false)
+                .send_open("https://rpc.example".into(), open(slot + 1), false)
                 .is_err()
         );
         wallet.lock();
         assert!(
             wallet
-                .plan_send("https://rpc.example".into(), request(slot), false)
+                .send_open("https://rpc.example".into(), open(slot), false)
                 .is_err()
         );
-        assert!(wallet.confirm_plan(false).is_err());
+        assert!(wallet.send_confirm(false).is_err());
     }
     #[test]
     fn history_sources_are_keyed_providers_then_rpc() {

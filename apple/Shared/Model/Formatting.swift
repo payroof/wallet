@@ -28,69 +28,22 @@ enum WalletText {
   /// Payroof project handed out (`…'/1/3`).
   static func addressName(_ path: String) -> String {
     let parts = path.split(separator: "/")
+    // The branch itself stands for all payment addresses together.
+    if parts.count == 5, parts.last == "1" { return "All payment addresses" }
     let index = parts.last ?? ""
     return parts.dropLast().last == "1" ? "Payment \(index)" : "Address \(index)"
   }
 }
 
-/// Presentation-only arithmetic on exact atomic decimal strings (no floating point).
-/// Numbers are worked on as arrays of digits, most significant first.
+/// Comparison and sums of exact atomic decimal strings, done by the core (no floating
+/// point). Nil when a value is not a plain digit string.
 enum AtomicText {
-  private static let zeroCode = UInt8(ascii: "0")
-  private static let nineCode = UInt8(ascii: "9")
-
-  /// The digits (0 to 9) of a plain digit string without leading zeros. Nil for anything else.
-  private static func digits(_ value: String) -> [UInt8]? {
-    guard !value.isEmpty else { return nil }
-    var result: [UInt8] = []
-    result.reserveCapacity(value.utf8.count)
-    for byte in value.utf8 {
-      guard (zeroCode...nineCode).contains(byte) else { return nil }
-      result.append(byte - zeroCode)
-    }
-    let trimmed = result.drop { $0 == 0 }
-    return trimmed.isEmpty ? [0] : Array(trimmed)
-  }
-  private static func text(_ digits: [UInt8]) -> String {
-    String(decoding: digits.map { $0 + zeroCode }, as: UTF8.self)
-  }
-  /// -1, 0 or 1. Nil when either value is not a plain digit string.
+  /// -1, 0 or 1.
   static func compare(_ lhs: String, _ rhs: String) -> Int? {
-    guard let a = digits(lhs), let b = digits(rhs) else { return nil }
-    if a.count != b.count { return a.count < b.count ? -1 : 1 }
-    if a == b { return 0 }
-    return a.lexicographicallyPrecedes(b) ? -1 : 1
+    amountCompare(a: lhs, b: rhs).map(Int.init)
   }
-  static func add(_ lhs: String, _ rhs: String) -> String? {
-    guard let a = digits(lhs), let b = digits(rhs) else { return nil }
-    let x = Array(a.reversed())
-    let y = Array(b.reversed())
-    var result: [UInt8] = []
-    var carry: UInt8 = 0
-    for index in 0..<max(x.count, y.count) {
-      let sum = (index < x.count ? x[index] : 0) + (index < y.count ? y[index] : 0) + carry
-      result.append(sum % 10)
-      carry = sum / 10
-    }
-    if carry > 0 { result.append(carry) }
-    return text(result.reversed())
-  }
-  /// Exact product of two digit strings. Nil when either is not a plain digit string.
+  static func add(_ lhs: String, _ rhs: String) -> String? { amountAdd(a: lhs, b: rhs) }
   static func multiply(_ lhs: String, _ rhs: String) -> String? {
-    guard let a = digits(lhs), let b = digits(rhs) else { return nil }
-    if a == [0] || b == [0] { return "0" }
-    let x = Array(a.reversed())
-    let y = Array(b.reversed())
-    var cells = Array(repeating: 0, count: x.count + y.count)
-    for (i, left) in x.enumerated() {
-      var carry = 0
-      for (j, right) in y.enumerated() {
-        let total = cells[i + j] + Int(left) * Int(right) + carry
-        cells[i + j] = total % 10
-        carry = total / 10
-      }
-      cells[i + y.count] += carry
-    }
-    return text(cells.reversed().drop { $0 == 0 }.map { UInt8($0) })
+    amountMultiply(a: lhs, b: rhs)
   }
 }

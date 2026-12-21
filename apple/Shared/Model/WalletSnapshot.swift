@@ -12,6 +12,8 @@ struct WalletSnapshot: Sendable {
   var address: ReceiveAddress?
   /// The plan under review, with the endpoint it was made on and the asset it sends.
   var plan: SendPlan?
+  /// Sending everything left payment addresses unread: send again for the rest.
+  var planMore = false
   var planEndpoint: String?
   var planAsset: WalletAsset?
   var access: AccessReview?

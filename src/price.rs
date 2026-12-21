@@ -5,7 +5,7 @@ const MAX_PRICE: f64 = 1e12;
 
 /// Walks a dot path (object keys, or array indexes) to a number or numeric string
 /// and returns a canonical, non-negative decimal string.
-pub(crate) fn pick(document: &Value, field: &str) -> anyhow::Result<String> {
+pub fn pick(document: &Value, field: &str) -> anyhow::Result<String> {
     anyhow::ensure!(!field.is_empty(), "missing price field");
     let mut node = document;
     for key in field.split('.') {
@@ -32,7 +32,7 @@ pub(crate) fn pick(document: &Value, field: &str) -> anyhow::Result<String> {
 
 /// Fetches one document and reads every field from it. A field that cannot be read
 /// is `None`. The request itself failing is an error.
-pub(crate) async fn quote(
+pub async fn quote(
     url: &str,
     fields: &[String],
     development: bool,
@@ -46,7 +46,7 @@ pub(crate) async fn quote(
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let document =
-        crate::api::bounded_json(http.get(url).send().await?.error_for_status()?).await?;
+        crate::http::bounded_json(http.get(url).send().await?.error_for_status()?).await?;
     Ok(fields.iter().map(|f| pick(&document, f).ok()).collect())
 }
 

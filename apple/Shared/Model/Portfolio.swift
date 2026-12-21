@@ -135,7 +135,8 @@ enum WalletPortfolio {
   }
   static func holdings(_ state: WalletSnapshot, account: ProjectCard?) -> [AssetHolding] {
     guard let account else { return [] }
-    let paths = account.orderedPaths
+    // The account's own addresses, and its payment addresses as the index counts them.
+    let paths = account.orderedPaths + [account.paymentRoot]
     return state.usableAssets.compactMap { asset in
       let checked = paths.compactMap { path in
         state.cachedBalance(path: path, asset: asset.id).map { (path: path, balance: $0) }

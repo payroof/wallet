@@ -4,8 +4,9 @@
 use crate::abi::{
     encode, hex_data, normalize_address, one_word, query, result_bytes, string_at, word_address,
 };
-use crate::balance::{abi_text, rpc};
+use crate::balance::abi_text;
 use crate::eip712::{Domain, permit_type_hash};
+use crate::rpc::rpc;
 use num_bigint::BigUint;
 use serde_json::{Value, json};
 

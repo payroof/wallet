@@ -99,8 +99,9 @@ Manual UI steps (Anvil and a Payroof server must already be running. Creating a 
 6. In **Receive**, show a selected public address (or add a new address). Fund
     that address using the local Anvil funding workflow. **Wallet → Refresh**
    queries Anvil for the selected Project. Discovery itself does not fund it.
-7. In **Send**, pick the source address and **TEST ETH · Anvil** in the two pills at
-   the top, enter amount and recipient, review maximum fees, then explicitly
+7. In **Send**, pick **TEST ETH · Anvil** in the two pills at the top, enter an amount (or
+   tap Max) and a recipient, review the fee and the number of transfers (**Advanced** lists
+   the addresses it draws on), then explicitly
    **Confirm & sign locally**. Its receipt is followed. Activity → Refresh reads incoming transfers.
    ERC-20s are added in **Networks & tokens → Add token** from their contract, or with the
    **+** beside a network's power button, which opens Add token on that network. Add token
@@ -334,8 +335,9 @@ account's other addresses hold.
 Receive exposes public-address QR/text and exact-path controls. Address pickers list
 seven addresses around the selected one. Search reaches the rest.
 Custom tokens require an independently verified contract and decimal count.
-Symbols do not establish asset identity. Optional API Path Sources discover
-addresses and persist each imported page before its cursor. Blockchain RPCs
+Symbols do not establish asset identity. Optional API path feeds are read page by
+page; the core keeps only how far each was read (never the addresses, which a send derives
+from the public watch key), and a page that fails validation moves nothing. Blockchain RPCs
 provide actual balances.
 
 Pairing presents the requester's name with the exact origin it came from (the origin,
@@ -363,8 +365,9 @@ macOS amount-conversion XCTest source lives in `macos/Tests`. The Xcode project 
 
 ```sh
 cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --all-targets
+cargo clippy --locked --all-targets --features ffi -- -D warnings
+cargo clippy --locked --all-targets --no-default-features -- -D warnings
+cargo test --locked --all-targets --features ffi
 swift-format lint --strict -r apple macos/Tests macos/App ios/App tests
 bash tests/swift-harnesses.sh
 xcodebuild -project macos/PayroofWallet.xcodeproj -scheme PayroofWallet \

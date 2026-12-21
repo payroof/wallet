@@ -17,8 +17,8 @@ actor WalletWorker {
   var snapshot = WalletSnapshot()
   /// The account the reviewed plan sends from, for its Activity entries.
   var planSlot: UInt32?
-  /// The transaction hash of each plan step already broadcast, by step index.
-  var planHashes: [Int: String] = [:]
+  /// What the core's send session is open for, if one is.
+  var sendKey: SendKey?
   /// Stored activity per network and account, keyed `chain#slot`.
   var histories: [String: StoredHistory] = [:]
   /// When a network whose activity could not be read is tried again on its own. A
@@ -34,8 +34,8 @@ actor WalletWorker {
     var warning = false
     /// Recovery words: generated for a new wallet, or revealed again with the PIN.
     var words: String?
-    /// The transaction a send step broadcast.
-    var hash: String?
+    /// The standing of a send after a round.
+    var run: SendRun?
     /// A newly created API token, shown once. Never part of the snapshot.
     var token: String?
     /// The project URL that goes with a store's new key.
@@ -113,7 +113,13 @@ actor WalletWorker {
         slot: slot, assetID: asset, recipient: recipient, amount: amount, endpoint: endpoint,
         prefer: prefer)
     case .confirmPlan(let allow): outcome = try confirmPlan(allow: allow)
-    case .step(let index): outcome = try await step(index: index)
+    case .sendRound: outcome = try await sendRound()
+    case .editStep(let index, let gasLimit, let payer):
+      outcome = try await editStep(index: index, gasLimit: gasLimit, payerPath: payer)
+    case .resumeSend: outcome = try await resumeSend()
+    case .discardSend:
+      discardPendingSend()
+      outcome = Outcome()
     }
     return try result(outcome)
   }
@@ -129,7 +135,7 @@ actor WalletWorker {
     }
     return WorkerResult(
       snapshot: published(), notice: outcome.notice, warning: outcome.warning,
-      words: outcome.words, hash: outcome.hash, token: outcome.token,
+      words: outcome.words, run: outcome.run, token: outcome.token,
       storeURL: outcome.storeURL, maximum: outcome.maximum, created: outcome.created)
   }
   /// The snapshot handed to the host, with the next revision.
@@ -187,8 +193,8 @@ struct WorkerResult: Sendable {
   var notice: String
   var warning: Bool
   var words: String?
-  /// The transaction a send step broadcast.
-  var hash: String?
+  /// The standing of a send after a round.
+  var run: SendRun?
   var token: String?
   var storeURL: String?
   var maximum: SendLimit?

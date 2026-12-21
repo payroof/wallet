@@ -48,7 +48,7 @@ pub fn sign(
     c: &Challenge,
     development: bool,
 ) -> anyhow::Result<String> {
-    let origin = crate::api::origin(c.origin, development)?;
+    let origin = crate::payroof::api::origin(c.origin, development)?;
     let message = format!("{SIGNATURE_DOMAIN}\n{origin}\n{}\n{}\n", c.id, c.challenge);
     Ok(URL_SAFE_NO_PAD.encode(
         signing_key(mnemonic, passphrase, slot)?

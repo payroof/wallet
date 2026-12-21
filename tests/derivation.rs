@@ -1,4 +1,6 @@
-use wallet::{derivation, recovery};
+use wallet::derivation;
+#[cfg(feature = "payroof")]
+use wallet::payroof::recovery;
 const WORDS: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 #[test]
@@ -38,6 +40,7 @@ fn evm_vectors_and_watch_match() {
         );
     }
 }
+#[cfg(feature = "payroof")]
 #[test]
 fn recovery_vectors() {
     let vectors: serde_json::Value =

@@ -51,9 +51,15 @@ impl Server {
                 let request = serde_json::from_slice(&body).unwrap_or(Value::Null);
                 let (status, answer) = handler(&path, &request);
                 let text = answer.to_string();
+                // A rate-limited answer asks for no wait, so a test never sleeps.
+                let retry = if status == 429 {
+                    "Retry-After: 0\r\n"
+                } else {
+                    ""
+                };
                 let _ = write!(
                     socket,
-                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{retry}Content-Length: {}\r\nConnection: close\r\n\r\n{text}",
                     text.len()
                 );
             }

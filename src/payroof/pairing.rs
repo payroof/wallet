@@ -8,7 +8,7 @@ pub const ID_LENGTH: usize = 48;
 
 /// The path a link carries before the ID: the API's pairing route and a slash.
 pub fn path_prefix() -> String {
-    format!("{}/", crate::api::PAIRINGS)
+    format!("{}/", crate::payroof::api::PAIRINGS)
 }
 
 /// Whether `id` is shaped like a pairing ID. Whether it exists is the API's to say.
@@ -38,7 +38,7 @@ pub fn parse_with_development(raw: &str, development: bool) -> anyhow::Result<(S
             && u.fragment().is_none(),
         "invalid pairing URL"
     );
-    crate::api::origin(&u.origin().ascii_serialization(), development)?;
+    crate::payroof::api::origin(&u.origin().ascii_serialization(), development)?;
     let id = u
         .path()
         .strip_prefix(path_prefix().as_str())

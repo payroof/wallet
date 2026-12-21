@@ -4,8 +4,8 @@ import Foundation
 final class VaultStorage {
   /// Every file the wallet keeps. Any other name is refused.
   static let files: Set = [
-    "vault.json", "projects.json", "sources.json", "paths.json", "settings.json", "history.json",
-    "values.json",
+    "vault.json", "projects.json", "paths.json", "settings.json", "history.json",
+    "values.json", "send.json", "send-run.json",
   ]
   private let directory: URL
   /// The Keychain account of this vault's device unlock. A custom data directory gets
@@ -50,6 +50,13 @@ final class VaultStorage {
     let url = directory.appendingPathComponent(name)
     guard FileManager.default.fileExists(atPath: url.path) else { return nil }
     return try String(contentsOf: url, encoding: .utf8)
+  }
+  func remove(_ name: String) throws {
+    guard Self.files.contains(name) else { throw CocoaError(.fileWriteInvalidFileName) }
+    let url = directory.appendingPathComponent(name)
+    if FileManager.default.fileExists(atPath: url.path) {
+      try FileManager.default.removeItem(at: url)
+    }
   }
   func write(_ name: String, _ value: String) throws {
     guard Self.files.contains(name) else { throw CocoaError(.fileWriteInvalidFileName) }

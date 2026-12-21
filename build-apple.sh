@@ -8,7 +8,9 @@ export MACOSX_DEPLOYMENT_TARGET=15.0 IPHONEOS_DEPLOYMENT_TARGET=18.0
 # Debug by default. CONFIGURATION=Release builds the optimised app.
 configuration=${CONFIGURATION:-Debug}
 product=${1:-macos}
-features=()
+# The apps link the UniFFI surface (`ffi`) as a static library; the crate itself is a plain
+# `lib`, so the staticlib is requested here only (`cargo rustc --crate-type staticlib`).
+features=ffi
 derived_suffix=""
 # Unsigned by default. ios-device signs with automatic provisioning so the app can
 # be installed on a physical device: DEVELOPMENT_TEAM is required, DEVICE_ID
@@ -20,7 +22,7 @@ derived_suffix=""
 signing=(CODE_SIGNING_ALLOWED=NO)
 if [[ "$product" == macos-local ]]; then
   product=macos
-  features=(--features local-development)
+  features=ffi,local-development
   derived_suffix=-local
   signing+=(PRODUCT_BUNDLE_IDENTIFIER=top.payroof.wallet.local)
   if [[ -n "${DEVELOPMENT_TEAM:-}" ]]; then
@@ -38,7 +40,7 @@ if [[ "$product" == ios-device-local ]]; then
   [[ "${PAYROOF_LOCAL_HOST:-}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] \
     || { echo 'set PAYROOF_LOCAL_HOST to the Mac'"'"'s LAN IPv4 (e.g. 192.168.1.20)' >&2; exit 2; }
   export PAYROOF_LOCAL_HOST
-  features=(--features local-development)
+  features=ffi,local-development
   target=aarch64-apple-ios; architecture=arm64; sdk=iphoneos; product=ios; derived_suffix=-device-local
   destination="${DEVICE_ID:+id=$DEVICE_ID}"; destination="${destination:-generic/platform=iOS}"
   signing=(-allowProvisioningUpdates -allowProvisioningDeviceRegistration CODE_SIGN_STYLE=Automatic
@@ -70,18 +72,20 @@ export PATH="$rustup_bin:$PATH"
 if [[ -n "${universal:-}" ]]; then
   rustup target add "${universal[@]}"
   for arch_target in "${universal[@]}"; do
-    cargo build --locked -p wallet --lib --release --target "$arch_target"
+    cargo rustc --locked -p wallet --lib --release --crate-type staticlib --features "$features" \
+      --target "$arch_target"
   done
   mkdir -p "target/$target/release"
   lipo -create -output "target/$target/release/libwallet.a" \
     "target/${universal[0]}/release/libwallet.a" "target/${universal[1]}/release/libwallet.a"
 else
   rustup target add "$target"
-  cargo build --locked -p wallet --lib --release --target "$target" ${features[@]+"${features[@]}"}
+  cargo rustc --locked -p wallet --lib --release --crate-type staticlib --features "$features" \
+    --target "$target"
 fi
 mkdir -p "$product/Generated"
 # The bindings are the same for every architecture; uniffi reads them from a thin library.
-cargo run --locked --bin uniffi-bindgen -- generate --library "target/${universal[0]:-$target}/release/libwallet.a" --language swift --out-dir "$product/Generated"
+cargo run --locked --features ffi --bin uniffi-bindgen -- generate --library "target/${universal[0]:-$target}/release/libwallet.a" --language swift --out-dir "$product/Generated"
 cp "$product/Generated/walletFFI.modulemap" "$product/Generated/module.modulemap"
 cp "target/$target/release/libwallet.a" "$product/Generated/"
 (cd "$product" && xcodegen generate)

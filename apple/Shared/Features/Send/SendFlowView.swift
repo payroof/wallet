@@ -13,14 +13,17 @@ struct SendFlowView: View {
   private static let sponsorID = "sponsor"
   private static let recipientID = "recipient"
 
-  /// The sponsor, when it pays gas for someone else's funds.
-  private var sponsor: PlanParty? {
-    guard let step = plan.steps.first(where: \.sponsored) else { return nil }
-    return plan.sponsor ?? PlanParty(path: step.payerPath, address: step.payer)
-  }
-  /// Sources whose legs the sponsor pays for.
+  /// The first gas payer, when it pays gas for someone else's funds.
+  private var sponsor: PlanParty? { plan.gasPayers.first }
+  /// Sources whose legs the sponsor pays for (with a top-up, or by submitting for them).
   private var sponsored: Set<String> {
-    Set(plan.steps.filter(\.sponsored).map(\.ownerPath))
+    var paths = Set(plan.steps.filter(\.sponsored).map(\.ownerPath))
+    for (index, step) in plan.steps.enumerated() where step.kind == .topUp {
+      if let target = plan.steps.first(where: { $0.after.contains(index) }) {
+        paths.insert(target.ownerPath)
+      }
+    }
+    return paths
   }
   private var columns: [GridItem] {
     Array(repeating: GridItem(.flexible(), spacing: 8), count: min(max(plan.sources.count, 1), 3))
@@ -31,7 +34,9 @@ struct SendFlowView: View {
       if let sponsor {
         node(
           id: Self.sponsorID, icon: "fuelpump.fill", title: "Pays the fee",
-          detail: WalletText.addressName(sponsor.path), tone: .accent
+          detail: plan.gasPayers.count > 1
+            ? "\(plan.gasPayers.count) addresses" : WalletText.addressName(sponsor.path),
+          tone: .accent
         )
         .frame(maxWidth: 200)
       }

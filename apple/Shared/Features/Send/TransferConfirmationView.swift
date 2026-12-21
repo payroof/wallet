@@ -1,25 +1,29 @@
 import SwiftUI
 
-/// The reviewed plan, before anything is signed, and then its steps as they go out.
-/// A plain transfer stays compact. Several legs or a gas sponsor show the flow of funds.
-/// Fees are one row per step with the formula behind each. Every value fits its line:
-/// amounts are rounded (the exact ones under Technical details) and the recipient is
-/// shown in full on one line, its first and last characters picked out for checking.
+/// The reviewed plan, before anything is signed, and then its transfers as they go out.
+/// One card says what is sent, to whom, what the network fee comes to and in how many
+/// transfers. The flow of funds and every step (with editing, before the send is
+/// confirmed) are under Details. Every value fits its line: amounts are rounded (the exact
+/// ones under Technical details) and the recipient is shown in full on one line, its first
+/// and last characters picked out for checking.
 struct TransferConfirmationView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(WalletModel.self) private var model
-  @State private var showFees = false
+  @State private var showDetails = false
   @State private var showTechnical = false
-  /// Steps whose fee formula is open.
-  @State private var formulas: Set<Int> = []
-  /// A step is being signed and sent (or the plan is being dropped).
+  /// A transfer is being signed and sent (or the plan is being dropped).
   private var sending: Bool { model.isRunning(.send) }
-  private var progress: [StepProgress]? { model.progress }
-  private var failed: Bool { progress?.contains(.failed) == true }
+  private var progress: SendRun? { model.progress }
+  private var failed: Bool { (progress?.failed ?? 0) > 0 }
+  /// A started send that can go on: it stopped, but its journal and plan are kept.
+  private var canContinue: Bool { model.interrupted && !sending }
 
   var body: some View {
     WalletSheet(
-      "Review transfer", subtitle: "Transfers can't be reversed.",
+      model.resuming ? "Continue sending" : "Review transfer",
+      subtitle: model.resuming
+        ? "This send was interrupted. Nothing is sent twice."
+        : "Transfers can't be reversed.",
       icon: "paperplane", closeTitle: failed ? "Close" : "Cancel transfer",
       closeDisabled: sending,
       status: model.feedback?.status ?? .idle, dismissStatus: { model.feedback = nil },
@@ -28,16 +32,29 @@ struct TransferConfirmationView: View {
       if let plan = model.state.plan {
         if let banner = progressBanner(plan) { banner }
         summary(plan)
+        if plan.heldBack > 0 { heldBackNote(plan) }
+        if model.state.planMore {
+          WalletNote(
+            "More payments are waiting than one send draws on. Send again afterwards to move the rest.",
+            tone: .accent, icon: "tray.full")
+        }
         if plan.needsFlow {
           WalletCard {
             VStack(alignment: .leading, spacing: 12) {
               Text(flowCaption(plan)).font(.footnote).foregroundStyle(WalletTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
-              SendFlowView(plan: plan) { amountText($0, plan) }
+              if plan.sources.count <= 30 { SendFlowView(plan: plan) { amountText($0, plan) } }
             }
           }
         }
-        fees(plan)
+        WalletCard {
+          WalletDisclosure(
+            "Details", detail: "\(plan.steps.count) \(plan.steps.count == 1 ? "step" : "steps")",
+            expanded: $showDetails
+          ) {
+            SendDetails(plan: plan, editable: progress == nil)
+          }
+        }
         WalletDisclosure("Technical details", expanded: $showTechnical) {
           VStack(alignment: .leading, spacing: 0) {
             if let asset = model.state.planAsset, asset.id == plan.asset {
@@ -48,6 +65,11 @@ struct TransferConfirmationView: View {
             }
             PublicValue(label: "Recipient", value: plan.recipient)
             PublicValue(label: "Asset", value: plan.asset.rawValue)
+            WalletDetailRow(
+              label: "Fee cap per gas",
+              value: ExactAmount.short(plan.maxFeePerGas, decimals: 9, fraction: 3) + " gwei")
+            WalletDetailRow(
+              label: "Exact maximum fee", value: plan.maximumFee, monospaced: true, copyable: true)
             if let endpoint = model.state.planEndpoint {
               WalletDetailRow(
                 label: "RPC",
@@ -64,10 +86,10 @@ struct TransferConfirmationView: View {
       ) {
         // Deliberately no default (Return) shortcut: signing needs an explicit click.
         WalletAction(
-          title: "Confirm & sign locally", icon: "lock.shield", busy: sending,
-          busyTitle: "Signing securely…"
+          title: canContinue ? "Continue sending" : "Confirm & sign locally", icon: "lock.shield",
+          busy: sending, busyTitle: "Signing securely…"
         ) { model.send() }
-        .disabled(sending || progress != nil || model.state.plan == nil)
+        .disabled(sending || (progress != nil && !canContinue) || model.state.plan == nil)
       }
     }
     .walletModal(width: 620, busy: sending)
@@ -76,7 +98,7 @@ struct TransferConfirmationView: View {
   // MARK: Summary
 
   /// What is sent and to whom: the amount large with its value, the recipient in full,
-  /// then where it comes from and the network.
+  /// then what the network fee comes to and in how many transfers.
   private func summary(_ plan: SendPlan) -> some View {
     WalletCard {
       VStack(alignment: .leading, spacing: 14) {
@@ -97,38 +119,63 @@ struct TransferConfirmationView: View {
         }
         ReviewRecipient(address: plan.recipient, name: model.ownName(of: plan.recipient))
         VStack(alignment: .leading, spacing: 0) {
-          if !plan.needsFlow, let source = plan.sources.first {
+          WalletDetailRow(label: "Recipient gets", value: amountText(plan.amount, plan))
+          WalletDetailRow(
+            label: "Network fee",
+            value: "about " + feeText(plan.expectedFee, plan, usd: false) + ", at most "
+              + feeText(plan.maximumFee, plan),
+            emphasis: true)
+          if let total = nativeTotal(plan) {
+            WalletDetailRow(label: "Total from your account", value: "Up to " + total)
+          }
+          WalletDetailRow(
+            label: "Sent as",
+            value: "\(plan.transfers) \(plan.transfers == 1 ? "transfer" : "transfers")"
+              + (plan.sources.count > 1 ? " from \(plan.sources.count) addresses" : ""))
+          if plan.sources.count == 1, let source = plan.sources.first {
             WalletDetailRow(
               label: "From",
-              value: "\(WalletText.addressName(source.path)) · \(WalletText.short(source.address))")
+              value: "\(WalletText.addressName(source.path)) · \(WalletText.short(source.address))"
+            )
           }
           WalletNetworkRow(label: "Network", state: model.state, chain: plan.network)
         }
+        Text(
+          "The fee quote holds for a few hours. The chain is checked again before each signature."
+        )
+        .font(.caption).foregroundStyle(WalletTheme.muted)
+        .fixedSize(horizontal: false, vertical: true)
       }
     }
   }
 
-  /// While the steps go out, which one is under way. After a failure, plainly that the
-  /// transfer did not (fully) go out.
+  /// Sources screening held back, in one plain sentence.
+  private func heldBackNote(_ plan: SendPlan) -> WalletNote {
+    WalletNote(
+      plan.heldBack == 1
+        ? "1 address was left out because it looks risky. You can review it under Advanced."
+        : "\(plan.heldBack) addresses were left out because they look risky. You can review them under Advanced.",
+      tone: .warning, icon: "exclamationmark.shield")
+  }
+
+  /// While the transfers go out, how many are done. After a stop, plainly what is safe.
   private func progressBanner(_ plan: SendPlan) -> WalletNote? {
-    guard let progress else { return nil }
-    let total = progress.count
-    if let index = progress.firstIndex(of: .failed) {
-      let sentBefore = progress[..<index].contains { if case .sent = $0 { true } else { false } }
+    if canContinue {
       return WalletNote(
-        sentBefore
-          ? "Step \(index + 1) of \(total) failed. Earlier steps went out, nothing further did. Check Activity before trying again."
-          : "The transfer did not go through. Check Activity before trying again.",
+        "The send stopped. What already went out is on its way, and nothing is sent twice. Continue to finish.",
+        tone: .warning, icon: "wifi.exclamationmark")
+    }
+    guard let progress else { return nil }
+    if progress.failed > 0 {
+      return WalletNote(
+        "\(progress.failed) \(progress.failed == 1 ? "step" : "steps") could not be sent. The others go on. Nothing is lost: send again afterwards for what is left.",
         tone: .danger, icon: "xmark.octagon.fill")
     }
-    if let index = progress.firstIndex(of: .working) {
-      return WalletNote(
-        total == 1
-          ? "Signing on this device and sending to \(model.state.networkName(plan.network))…"
-          : "Signing and sending step \(index + 1) of \(total)…",
-        tone: .accent, icon: "paperplane")
-    }
-    return nil
+    return WalletNote(
+      progress.transfers <= 1
+        ? "Signing on this device and sending to \(model.state.networkName(plan.network))…"
+        : "Sending: \(progress.transfersDone) of \(progress.transfers) transfers done…",
+      tone: .accent, icon: "paperplane")
   }
 
   private func amountText(_ atomic: String, _ plan: SendPlan) -> String {
@@ -138,115 +185,23 @@ struct TransferConfirmationView: View {
     return ExactAmount.rounded(atomic, decimals: asset.decimals) + " " + asset.symbol
   }
 
-  // MARK: Fees
-
-  private func fees(_ plan: SendPlan) -> some View {
-    WalletCard {
-      VStack(alignment: .leading, spacing: 0) {
-        WalletDetailRow(
-          label: "Network fee", value: "Up to " + feeText(plan.maximumFee, plan), emphasis: true)
-        if let total = nativeTotal(plan) {
-          WalletDetailRow(label: "Total", value: "Up to " + total)
-        }
-        Text(
-          "The fee quote holds for 15 minutes, and the first step must go out within two. The chain is checked again before each signature."
-        )
-        .font(.caption).foregroundStyle(WalletTheme.muted)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.vertical, 4)
-        if progress == nil {
-          WalletDisclosure(
-            plan.steps.count == 1 ? "Fee details" : "Fee breakdown",
-            detail: plan.steps.count == 1 ? "" : "\(plan.steps.count) steps", expanded: $showFees
-          ) {
-            stepRows(plan)
-          }
-        } else {
-          stepRows(plan).padding(.top, 8)
-        }
-      }
-    }
-  }
-
-  /// One row per step: what it does, who pays, and its maximum fee. A tap shows the
-  /// formula. While sending, each row also shows where its step stands.
-  private func stepRows(_ plan: SendPlan) -> some View {
-    VStack(spacing: 0) {
-      ForEach(Array(plan.steps.enumerated()), id: \.offset) { index, step in
-        Button {
-          if formulas.contains(index) { formulas.remove(index) } else { formulas.insert(index) }
-        } label: {
-          VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 10) {
-              Image(systemName: Self.icon(step.kind)).font(.callout)
-                .foregroundStyle(WalletTheme.accent).frame(width: 22)
-                .accessibilityHidden(true)
-              VStack(alignment: .leading, spacing: 1) {
-                Text(Self.title(step.kind)).font(.callout.weight(.medium)).lineLimit(1)
-                Text("Paid by \(WalletText.addressName(step.payerPath))")
-                  .font(.caption).foregroundStyle(WalletTheme.muted).lineLimit(1)
-              }
-              Spacer(minLength: 8)
-              Text(feeText(step.maximumFee, plan, usd: false)).font(.callout).monospacedDigit()
-                .lineLimit(1).minimumScaleFactor(0.7)
-              status(index)
-            }
-            if formulas.contains(index) {
-              Text(plan.formula(step)).font(.caption).monospacedDigit()
-                .foregroundStyle(WalletTheme.muted).padding(.leading, 32)
-            }
-          }
-          .padding(.vertical, 6).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("Shows the fee formula")
-      }
-    }
-  }
-
-  @ViewBuilder private func status(_ index: Int) -> some View {
-    if let progress, progress.indices.contains(index) {
-      switch progress[index] {
-      case .pending:
-        Image(systemName: "clock").foregroundStyle(WalletTheme.muted)
-          .accessibilityLabel("Waiting")
-      case .working:
-        WalletSpinner(size: 14).foregroundStyle(WalletTheme.accent)
-          .accessibilityLabel("Sending")
-      case .sent(let hash):
-        let confirmed =
-          model.state.settings.transfers.first { $0.id == hash }?.status == "confirmed"
-        Image(systemName: confirmed ? "checkmark.circle.fill" : "paperplane.fill")
-          .foregroundStyle(
-            confirmed ? AnyShapeStyle(WalletTheme.success) : AnyShapeStyle(WalletTheme.accent)
-          )
-          // The plane turns into the check in place when the transfer confirms.
-          .contentTransition(.symbolEffect(.replace.downUp))
-          .animation(reduceMotion ? nil : .default, value: confirmed)
-          .accessibilityLabel(confirmed ? "Confirmed" : "Sent")
-      case .failed:
-        Image(systemName: "xmark.circle.fill").foregroundStyle(WalletTheme.danger)
-          .accessibilityLabel("Failed")
-      }
-    }
-  }
-
   /// Why the plan has more than one step, in a sentence.
   private func flowCaption(_ plan: SendPlan) -> String {
     var parts: [String] = []
     if plan.sources.count > 1 {
-      parts.append(
-        "No single address holds enough: \(plan.sources.count) of yours send a part each.")
+      parts.append("\(plan.sources.count) addresses of yours send a part each.")
     }
-    if let step = plan.steps.first(where: \.sponsored) {
+    if let payer = plan.gasPayers.first {
       parts.append(
-        "\(WalletText.addressName(step.payerPath)) pays the network fee for the others.")
+        plan.gasPayers.count == 1
+          ? "\(WalletText.addressName(payer.path)) pays the network fee for the others."
+          : "\(plan.gasPayers.count) addresses pay the network fee for the others.")
     }
     if plan.steps.contains(where: { $0.kind == .topUp }) {
       parts.append("A little coin is moved first to cover fees.")
     }
     if plan.steps.contains(where: { $0.kind == .permit || $0.kind == .authorization }) {
-      parts.append("An approval is signed so the transfer can be paid for by another address.")
+      parts.append("A permission is signed so the transfer can be paid for by another address.")
     }
     return parts.isEmpty ? "How the funds move:" : parts.joined(separator: " ")
   }
@@ -268,23 +223,6 @@ struct TransferConfirmationView: View {
       let value = model.state.usd(wei, asset: native)
     else { return fee }
     return fee + " · " + value
-  }
-
-  nonisolated static func title(_ kind: PlanStepKind) -> String {
-    switch kind {
-    case .transfer, .transferFrom: "Transfer"
-    case .topUp: "Gas top-up"
-    case .authorization: "Signed transfer"
-    case .permit: "Permit"
-    }
-  }
-  nonisolated static func icon(_ kind: PlanStepKind) -> String {
-    switch kind {
-    case .transfer, .transferFrom: "arrow.up.right"
-    case .topUp: "fuelpump"
-    case .authorization: "signature"
-    case .permit: "checkmark.seal"
-    }
   }
 }
 

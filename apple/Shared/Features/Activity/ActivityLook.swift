@@ -87,8 +87,8 @@ struct ActivityLook {
   private init(sent transfer: LocalTransfer, state: WalletSnapshot) {
     let internalStep = transfer.isInternal
     direction = internalStep ? .fee : .sent
-    title = internalStep ? TransferConfirmationView.title(transfer.kind) : "Sent"
-    icon = TransferConfirmationView.icon(transfer.kind)
+    title = internalStep ? SendDetails.title(transfer.kind) : "Sent"
+    icon = SendDetails.icon(transfer.kind)
     status = TransferStatusStyle(transfer.status)
     pending = transfer.status == "pending"
     failed = transfer.status == "failed"

@@ -2,7 +2,7 @@
 //! transfers.
 //! Responses are untrusted and bounded. Requests are throttled.
 use crate::history::{Page, Transfer, address_value, hash_value, quantity_u64};
-use crate::{assets, balance};
+use crate::{assets, rpc};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
@@ -66,7 +66,7 @@ impl Index {
                 let mut pages = Vec::new();
                 for side in ["fromAddress", "toAddress"] {
                     throttle.wait().await;
-                    let result = balance::rpc(
+                    let result = rpc::rpc(
                         http,
                         url,
                         "alchemy_getAssetTransfers",
@@ -123,7 +123,7 @@ impl Etherscan {
             ("apikey", self.key.to_string()),
         ];
         throttle.wait().await;
-        crate::api::fetch_json(http.get(&self.base).query(&params)).await
+        crate::http::fetch_json(http.get(&self.base).query(&params)).await
     }
 }
 
@@ -235,7 +235,7 @@ pub(crate) fn parse_alchemy(result: &Value, start: u64, end: u64) -> anyhow::Res
             transaction: hash_value(&row["hash"])?,
             from: address_value(&row["from"])?,
             to: address_value(&row["to"])?,
-            amount: balance::parse_quantity(&row["rawContract"]["value"])?.to_string(),
+            amount: rpc::parse_quantity(&row["rawContract"]["value"])?.to_string(),
             block,
             timestamp,
             failed: false,
@@ -462,7 +462,7 @@ mod tests {
             }
             requests
         });
-        let http = crate::api::client().unwrap();
+        let http = crate::http::client().unwrap();
         let mut throttle = Throttle::new(8);
         let keyed = Etherscan::keyed(&base, 8453, "k3y");
         keyed

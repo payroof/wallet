@@ -63,14 +63,21 @@ enum WalletCommand: Sendable {
   case saveAsset(WalletAsset, replacing: AssetID?)
   case removeAsset(AssetID)
   case assetVisible(AssetID, Bool)
-  /// Plan a send: account slot, asset, recipient, amount, endpoint, preferred address.
-  case plan(UInt32, AssetID, String, String, String, String?)
+  /// Plan a send: account slot, asset, recipient, amount (nil: everything), endpoint,
+  /// preferred address.
+  case plan(UInt32, AssetID, String, String?, String, String?)
   /// The most the account can send of an asset, as Review would plan it: slot, asset,
   /// recipient (may be empty), endpoint, preferred path.
   case sendMaximum(UInt32, AssetID, String, String, String?)
   case confirmPlan(Bool)
-  /// Sign and broadcast the plan's step at this index.
-  case step(Int)
+  /// One round of the confirmed plan: sign what is ready, send it, follow the receipts.
+  case sendRound
+  /// Change one step of the reviewed plan: its index, a new gas limit, another gas payer.
+  case editStep(Int, UInt32?, String?)
+  /// Show a send that was interrupted for review, to carry on.
+  case resumeSend
+  /// Forget a send that was interrupted. What it sent stays sent.
+  case discardSend
   /// Connect an account to its project: origin, name for a new project, slot. An account
   /// that already has a project there gets access to it back, whatever its name.
   case connect(String, String, UInt32)
@@ -113,7 +120,8 @@ enum WalletCommand: Sendable {
     case .saveAsset, .removeAsset: .asset
     case .assetVisible(let id, _): .visibility(id)
     case .providerKey: .providerKey
-    case .plan, .sendMaximum, .confirmPlan, .step: .send
+    case .plan, .sendMaximum, .confirmPlan, .sendRound, .editStep, .resumeSend, .discardSend:
+      .send
     case .connect(let origin, let project, _), .sync(let origin, let project, _),
       .grants(let origin, let project), .revokeGrant(let origin, let project, _),
       .createGrant(let origin, let project, _, _),
@@ -145,9 +153,13 @@ enum WalletCommand: Sendable {
         "Could not prepare this transfer. Check the address, amount and RPC. Nothing was sent."
     case .sendMaximum:
       return "Could not work out the maximum. Check the network and try again."
-    case .confirmPlan, .step:
+    case .confirmPlan, .sendRound:
       return
         "Transfer could not be completed or saved. Check Activity and the addresses on-chain before retrying."
+    case .editStep:
+      return "That change isn't possible for this step."
+    case .resumeSend, .discardSend:
+      return "This unfinished send could not be picked up. Check Activity before trying again."
     case .connect:
       return
         "Could not connect this account. Check the server and try again."

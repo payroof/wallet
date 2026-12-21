@@ -1,7 +1,7 @@
 //! Local EVM signing: the key-backed signer, and legacy / EIP-1559 transactions encoded
 //! and signed from it. What to send and when is decided by `send`.
 use crate::abi::{address_bytes, hex_data};
-use crate::balance::rpc;
+use crate::rpc::rpc;
 use anyhow::Context;
 use num_bigint::BigUint;
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,60 @@ impl Mode {
         if legacy { Self::Legacy } else { Self::Eip1559 }
     }
 }
+/// One fee quote: what a transaction may pay at most per gas, the priority part of it, and
+/// what it is expected to pay.
+#[derive(Clone, Debug)]
+pub struct FeeQuote {
+    /// The fee cap per gas (legacy: the gas price).
+    pub max_fee_per_gas: BigUint,
+    /// The tip part of the cap (zero for legacy).
+    pub priority: BigUint,
+    /// What a transaction normally pays per gas: base fee plus tip (legacy: the gas price).
+    pub expected_fee_per_gas: BigUint,
+}
+
+/// The most bits a fee per gas may have: it must fit a transaction's 128-bit budget.
+const FEE_BITS: u64 = 128;
+
+/// Asks the node for the current fee. EIP-1559: twice the base fee plus the tip as the cap,
+/// so the transaction survives a run of full blocks.
+pub async fn quote_fee(
+    http: &reqwest::Client,
+    endpoint: &str,
+    mode: Mode,
+) -> anyhow::Result<FeeQuote> {
+    use crate::rpc::parse_quantity;
+    let quote = match mode {
+        Mode::Legacy => {
+            let price = parse_quantity(&rpc(http, endpoint, "eth_gasPrice", json!([])).await?)?;
+            FeeQuote {
+                expected_fee_per_gas: price.clone(),
+                max_fee_per_gas: price,
+                priority: BigUint::default(),
+            }
+        }
+        Mode::Eip1559 => {
+            let priority =
+                parse_quantity(&rpc(http, endpoint, "eth_maxPriorityFeePerGas", json!([])).await?)?;
+            let block = rpc(
+                http,
+                endpoint,
+                "eth_getBlockByNumber",
+                json!(["latest", false]),
+            )
+            .await?;
+            let base = parse_quantity(&block["baseFeePerGas"])?;
+            FeeQuote {
+                expected_fee_per_gas: &base + &priority,
+                max_fee_per_gas: base * 2u32 + &priority,
+                priority,
+            }
+        }
+    };
+    anyhow::ensure!(quote.max_fee_per_gas.bits() <= FEE_BITS, "fee overflow");
+    Ok(quote)
+}
+
 pub trait WalletSigner: Send + Sync {
     fn family(&self) -> &str;
     fn address(&self) -> String;
@@ -192,8 +246,8 @@ pub async fn receipt(
     development: bool,
 ) -> anyhow::Result<Option<bool>> {
     crate::networks::validate_rpc(endpoint, development)?;
-    let http = crate::api::client()?;
-    crate::balance::check_chain(&http, endpoint, chain).await?;
+    let http = crate::http::client()?;
+    crate::rpc::check_chain(&http, endpoint, chain).await?;
     receipt_status(&http, endpoint, transaction).await
 }
 

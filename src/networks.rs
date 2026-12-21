@@ -32,9 +32,7 @@ mod tests {
             "http://10.0.0.5:8545",
             "http://172.16.0.1:8545",
         ] {
-            assert!(crate::api::origin(origin, false).is_err());
             assert!(super::validate_rpc(origin, false).is_err());
-            assert!(crate::api::origin(origin, true).is_ok());
             assert!(super::validate_rpc(origin, true).is_ok());
         }
         for origin in [
@@ -46,9 +44,7 @@ mod tests {
             "http://192.168.1.1.example",
             "http://user@localhost",
         ] {
-            assert!(crate::api::origin(origin, true).is_err());
             assert!(super::validate_rpc(origin, true).is_err());
         }
-        assert!(crate::api::origin("https://api.example", false).is_ok());
     }
 }

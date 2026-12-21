@@ -37,8 +37,11 @@ struct PlanStep: Codable, Equatable, Sendable {
   var maximumFee: String
   /// Indexes of the steps that must be confirmed first.
   var after: [Int]
+  /// Whether the chain already simulated this call while planning. Otherwise it is
+  /// simulated right before it is signed.
+  var simulated: Bool
   enum CodingKeys: String, CodingKey {
-    case kind, payer, owner, to, amount, after
+    case kind, payer, owner, to, amount, after, simulated
     case payerPath = "payer_path"
     case ownerPath = "owner_path"
     case gasLimit = "gas_limit"
@@ -46,6 +49,27 @@ struct PlanStep: Codable, Equatable, Sendable {
   }
   /// Someone other than the owner pays this step's gas.
   var sponsored: Bool { payerPath != ownerPath }
+}
+
+/// A source the plan leaves out, and why.
+struct PlanSkipped: Codable, Equatable, Sendable {
+  var path: String
+  var address: String
+  var reason: String
+  /// The reason in words for the user.
+  var text: String {
+    switch reason {
+    case "excluded": "Left out by you"
+    case "risk": "Held back by screening"
+    case "below_minimum": "Too small to move"
+    case "fee_too_high": "The fee would cost too much of it"
+    case "no_gas": "No address can pay its network fee"
+    case "over_budget": "Over your fee budget"
+    case "would_revert": "The network says it would fail"
+    case "is_recipient": "This is the recipient"
+    default: reason
+    }
+  }
 }
 
 /// The core's reviewed plan for a send (see "Send plan" in docs/architecture.md).
@@ -57,45 +81,56 @@ struct SendPlan: Codable, Equatable, Sendable {
   var mode: TransactionMode
   var maxFeePerGas: String
   var maximumFee: String
-  var sponsor: PlanParty?
+  var expectedFee: String
+  /// The addresses paying gas for others.
+  var gasPayers: [PlanParty]
   var sources: [PlanSource]
   var steps: [PlanStep]
+  var skipped: [PlanSkipped]
   enum CodingKeys: String, CodingKey {
-    case network, asset, recipient, amount, mode, sponsor, sources, steps
+    case network, asset, recipient, amount, mode, sources, steps, skipped
     case maxFeePerGas = "max_fee_per_gas"
     case maximumFee = "maximum_fee"
+    case expectedFee = "expected_fee"
+    case gasPayers = "gas_payers"
   }
-  /// More than a plain transfer: several legs, a sponsor, or any extra step.
+  /// More than a plain transfer: several legs, a gas payer, or any extra step.
   var needsFlow: Bool {
     steps.count > 1 || steps.contains { $0.sponsored } || sources.count > 1
   }
+  /// Transfers to the recipient: what the user counts as "transfers".
+  var transfers: Int { sources.count }
+  /// Sources held back by screening.
+  var heldBack: Int { skipped.filter { $0.reason == "risk" }.count }
 }
 
-/// Why the core could not make a plan.
 /// The most an account can send of one asset (atomic units), as the core plans it: for
 /// a network's coin, what is left after each address's transfer fee.
 struct SendLimit: Equatable, Sendable {
   var slot: UInt32
   var asset: AssetID
   var atomic: String
+  /// More payment addresses hold some than one send draws on: send again for the rest.
+  var more = false
 }
 
+/// Why the core could not make a plan.
 enum SendProblem: Decodable, Equatable, Sendable {
   case insufficientFunds(held: String, needed: String)
-  case noSponsor(held: String, needed: String)
+  case noGasPayer(held: String, needed: String)
+  case feeBudget(budget: String, needed: String)
+  case feeAboveCap(quoted: String, cap: String)
   case noAddresses
-  private enum Keys: String, CodingKey { case code, held, needed }
+  private enum Keys: String, CodingKey { case code, held, needed, budget, quoted, cap }
   init(from decoder: Decoder) throws {
     let values = try decoder.container(keyedBy: Keys.self)
+    func text(_ key: Keys) throws -> String { try values.decode(String.self, forKey: key) }
     switch try values.decode(String.self, forKey: .code) {
     case "insufficient_funds":
-      self = .insufficientFunds(
-        held: try values.decode(String.self, forKey: .held),
-        needed: try values.decode(String.self, forKey: .needed))
-    case "no_sponsor":
-      self = .noSponsor(
-        held: try values.decode(String.self, forKey: .held),
-        needed: try values.decode(String.self, forKey: .needed))
+      self = .insufficientFunds(held: try text(.held), needed: try text(.needed))
+    case "no_gas_payer": self = .noGasPayer(held: try text(.held), needed: try text(.needed))
+    case "fee_budget": self = .feeBudget(budget: try text(.budget), needed: try text(.needed))
+    case "fee_above_cap": self = .feeAboveCap(quoted: try text(.quoted), cap: try text(.cap))
     case "no_addresses": self = .noAddresses
     default:
       throw DecodingError.dataCorruptedError(
@@ -104,26 +139,51 @@ enum SendProblem: Decodable, Equatable, Sendable {
   }
 }
 
-/// `{"plan": …}` or `{"problem": …}`. Exactly one.
+/// `{"plan": …, "more": …}` or `{"problem": …}`. Exactly one.
 enum SendPlanResponse: Decodable, Sendable {
-  case plan(SendPlan)
+  /// `more`: sending everything left payment addresses unread: send again for the rest.
+  case plan(SendPlan, more: Bool)
   case problem(SendProblem)
-  private enum Keys: String, CodingKey { case plan, problem }
+  private enum Keys: String, CodingKey { case plan, problem, more }
   init(from decoder: Decoder) throws {
     let values = try decoder.container(keyedBy: Keys.self)
     if let plan = try values.decodeIfPresent(SendPlan.self, forKey: .plan) {
-      self = .plan(plan)
+      self = .plan(plan, more: try values.decodeIfPresent(Bool.self, forKey: .more) ?? false)
     } else {
       self = .problem(try values.decode(SendProblem.self, forKey: .problem))
     }
   }
 }
 
-/// Where one step of a running send stands.
-enum StepProgress: Equatable, Sendable {
-  case pending
-  /// Being signed, or waiting for the steps it depends on.
-  case working
-  case sent(String)
-  case failed
+/// Where one step of a running send stands (the core's `state`).
+struct SendStepState: Decodable, Equatable, Sendable {
+  /// `waiting`, `sent`, `confirmed`, `failed` or `skipped`.
+  var state: String
+  /// The transaction hash, or why it failed.
+  var detail: String?
+  /// The payer's nonce the transaction uses, once it is signed.
+  var nonce: UInt64?
+  var hash: String? { state == "sent" || state == "confirmed" ? detail : nil }
+}
+
+/// The standing of a running send.
+struct SendRun: Decodable, Equatable, Sendable {
+  var total: Int
+  var waiting: Int
+  var sent: Int
+  var confirmed: Int
+  var failed: Int
+  var finished: Bool
+  var transfersDone: Int
+  var transfers: Int
+  var steps: [SendStepState]
+}
+
+extension SendRun {
+  /// The standing of a send that is about to start: nothing done yet.
+  static func starting(_ plan: SendPlan) -> SendRun {
+    SendRun(
+      total: plan.steps.count, waiting: plan.steps.count, sent: 0, confirmed: 0, failed: 0,
+      finished: false, transfersDone: 0, transfers: plan.transfers, steps: [])
+  }
 }

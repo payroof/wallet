@@ -40,12 +40,16 @@ struct ProjectCard: Codable, Identifiable, Sendable {
   var label: String
   var paths: [String]
   var id: UInt32 { slot }
-  /// The account's own addresses, then its payment addresses, each by index.
+  /// The account's own addresses, each by index. Payment addresses are not listed: only how far
+  /// their feed was read is kept, and a send derives them.
   var orderedPaths: [String] {
     paths.sorted { Self.position($0) < Self.position($1) }
   }
+  /// Stands for all the account's payment addresses where only their total is known
+  /// (`m/44'/60'/<slot>'/1`, the branch they are derived on): the holdings index's figure.
+  var paymentRoot: String { "m/44'/60'/\(slot)'/1" }
   /// The address to receive at by default: the newest of the account's own addresses
-  /// (the highest index on branch 0), else its newest payment address.
+  /// (the highest index on branch 0).
   var latestPath: String? {
     let ordered = orderedPaths
     return ordered.last { Self.position($0).0 == 0 } ?? ordered.last

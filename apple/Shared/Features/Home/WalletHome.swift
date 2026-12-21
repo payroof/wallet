@@ -38,6 +38,7 @@ struct WalletHome: View {
         hero
         VStack(spacing: 24) {
           actions
+          pendingSend
           if !groups.isEmpty {
             HomeHoldings(groups: groups) { detailGroup = $0.id }
           }
@@ -171,9 +172,27 @@ struct WalletHome: View {
   // MARK: Actions
 
   private var actions: some View {
-    HStack(spacing: 12) {
-      ActionTile(title: "Send", glyph: .plane, primary: true) { navigate(.send) }
-      ActionTile(title: "Receive", glyph: .mailbox, primary: false) { navigate(.receive) }
+    VStack(spacing: 12) {
+      HStack(spacing: 12) {
+        ActionTile(title: "Send", glyph: .plane, primary: true) { navigate(.send) }
+        ActionTile(title: "Receive", glyph: .mailbox, primary: false) { navigate(.receive) }
+      }
+    }
+  }
+
+  /// A send that was interrupted (the app closed, the wallet locked, the network went):
+  /// what went out stays sent, and it can be finished or put away.
+  @ViewBuilder private var pendingSend: some View {
+    if let pending = model.pendingSend, model.state.plan == nil {
+      WalletNote(
+        "A send was interrupted: \(pending.done) of \(pending.plan.transfers) transfers went out. Nothing is sent twice.",
+        tone: .warning, icon: "arrow.triangle.2.circlepath",
+        action: WalletNote.Action(title: "Review and continue", icon: "arrow.right") {
+          model.run(.resumeSend)
+        })
+      Button("Discard what is left") { model.run(.discardSend) }
+        .buttonStyle(.plain).font(.footnote).foregroundStyle(WalletTheme.muted)
+        .accessibilityHint("Forgets the unfinished send. What it already sent stays sent.")
     }
   }
 

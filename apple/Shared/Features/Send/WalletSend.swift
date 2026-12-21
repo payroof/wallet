@@ -27,6 +27,9 @@ struct WalletSend: View {
   @State private var recentPick: LocalTransfer?
   /// Counts submitted transfers. Each one launches a paper plane off the roof.
   @State private var flights = 0
+  /// The "Advanced" section: the addresses the send draws on, fees, risk, screening.
+  @State private var showAdvanced = false
+  @State private var advanced: SendAdvancedModel?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// The form's values and every decision drawn from them (`SendDraft`).
   private var draft: SendDraft {
@@ -77,6 +80,7 @@ struct WalletSend: View {
         if amountValid && recipientValid {
           reviewButton.transition(.opacity.combined(with: .move(edge: .top)))
         }
+        if let asset, !endpoint.isEmpty, account != nil { advancedSection(asset) }
       }
       .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: amountValid)
       .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: recipientValid)
@@ -121,11 +125,13 @@ struct WalletSend: View {
       prefer = nil
       amount = ""
       model.sendLimit = nil
+      closeAdvanced()
       defaults()
     }
     .onChange(of: assetID) { _, _ in
       amount = ""
       model.sendLimit = nil
+      closeAdvanced()
     }
     // A new balance makes the last maximum stale.
     .onChange(of: available?.atomic) { _, _ in model.sendLimit = nil }
@@ -156,6 +162,7 @@ struct WalletSend: View {
       choosingNetwork = false
       choosingToken = false
       recentPick = nil
+      closeAdvanced()
     }
     .walletSheet(isPresented: $choosingNetwork) {
       WalletOptionSheet(
@@ -305,14 +312,7 @@ struct WalletSend: View {
         Text(balanceText(asset))
           .foregroundStyle(exceedsAvailable ? WalletTheme.danger : WalletTheme.muted)
           .lineLimit(1).minimumScaleFactor(0.8)
-        if let max = maxAmount(asset) {
-          Button("Max") {
-            WalletHaptics.tap()
-            amount = max
-          }
-          .buttonStyle(.plain).fontWeight(.semibold).foregroundStyle(WalletTheme.accent)
-          .accessibilityLabel("Send the whole balance")
-        } else if canAskMaximum(asset) {
+        if canAskMaximum(asset), !(limit != nil && atomicAmount == limit?.atomic) {
           Button {
             WalletHaptics.tap()
             askMaximum()
@@ -325,7 +325,9 @@ struct WalletSend: View {
           }
           .buttonStyle(.plain).fontWeight(.semibold).foregroundStyle(WalletTheme.accent)
           .disabled(!model.canRun(.send))
-          .accessibilityLabel("Send the most possible after network fees")
+          .accessibilityLabel(
+            isNative
+              ? "Send the most possible after network fees" : "Send everything this account holds")
         }
       }
       .font(.footnote).monospacedDigit()
@@ -342,6 +344,7 @@ struct WalletSend: View {
       let most = ExactAmount.short(limit.atomic, decimals: asset.decimals)
       parts.append(
         isNative ? "Up to \(most) \(asset.symbol) after fees" : "Up to \(most) \(asset.symbol)")
+      if limit.more { parts.append("more waiting: send again afterwards") }
     } else if let available {
       let held = ExactAmount.short(available.atomic, decimals: asset.decimals)
       if exceedsAvailable {
@@ -359,20 +362,13 @@ struct WalletSend: View {
     }
     return parts.joined(separator: " · ")
   }
-  /// The whole balance of a token, as typed. Nil for the network's coin, for nothing
-  /// held, or when it is already the amount.
-  private func maxAmount(_ asset: WalletAsset) -> String? {
-    guard !asset.isNative, let available,
-      available.atomic.contains(where: { $0 != "0" }), atomicAmount != available.atomic
-    else { return nil }
-    return Self.typed(available.atomic, asset)
-  }
-  /// Max for a network's coin: only when it holds some and the network can be asked.
+  /// Max: only when the account holds some and the network can be asked.
   private func canAskMaximum(_ asset: WalletAsset) -> Bool {
-    asset.isNative && !endpoint.isEmpty && account != nil
+    !endpoint.isEmpty && account != nil
       && (available?.atomic.contains(where: { $0 != "0" }) ?? true)
   }
-  /// Asks the core for the most that can be sent, then fills it in.
+  /// Asks the core for the most that can be sent (everything the account holds, in as
+  /// many transfers as that takes, less the fees of a coin), then fills it in.
   private func askMaximum() {
     guard let account, let asset else { return }
     let recipient = recipientValid ? draft.cleanRecipient : ""
@@ -537,12 +533,43 @@ struct WalletSend: View {
       model.submission = nil
       if let account {
         if let assetID {
+          // The maximum is planned as "everything": the core takes whatever it can hold.
+          let everything = limit != nil && atomicAmount == limit?.atomic
           model.run(
-            .plan(account.slot, assetID, draft.cleanRecipient, draft.cleanAmount, endpoint, prefer))
+            .plan(
+              account.slot, assetID, draft.cleanRecipient, everything ? nil : draft.cleanAmount,
+              endpoint, prefer))
         }
       }
     }
     .disabled(!model.canRun(.send) || !draft.valid).keyboardShortcut(.defaultAction)
+  }
+
+  // MARK: Advanced
+
+  private func advancedSection(_ asset: WalletAsset) -> some View {
+    WalletDisclosure(
+      "Advanced", detail: "Addresses, fees, risk, screening", expanded: $showAdvanced
+    ) {
+      if let advanced { SendAdvanced(advanced: advanced, asset: asset) }
+    }
+    .onChange(of: showAdvanced) { _, shown in
+      guard shown, let account else {
+        if !shown { advanced?.close() }
+        return
+      }
+      let created = advanced ?? SendAdvancedModel(worker: model.worker)
+      advanced = created
+      created.open(
+        slot: account.slot, asset: asset.id, endpoint: endpoint,
+        recipient: recipientValid ? draft.cleanRecipient : "")
+    }
+  }
+
+  private func closeAdvanced() {
+    showAdvanced = false
+    advanced?.close()
+    advanced = nil
   }
 
   /// Starts on the asset (and preferred address) another screen asked for.

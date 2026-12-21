@@ -20,9 +20,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install  # the version and components in rust-toolchain.toml
       - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked --all-targets
-      - run: cargo build --locked --release
+      - run: cargo clippy --locked --all-targets --features ffi -- -D warnings
+      - run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
+      - run: cargo build --locked --no-default-features
+      - run: cargo test --locked --all-targets --features ffi
+      - run: cargo test --locked --no-default-features
+      - run: cargo build --locked --release --features ffi
+      - run: cargo run --locked --example standalone
   apple:
     name: macOS and iOS apps
     runs-on: macos-26

@@ -51,9 +51,30 @@ extension WalletWorker {
     else { return (published(), false) }
     report(connection.project, .addresses, RPCText.host(connection.origin))
     let read = (try? await discover(wallet, connection, scope: "all", pages: 10)) != nil
+    await refreshPaymentTotals(wallet, connection)
     try? save()
     try? refreshProjects(wallet)
     return (published(), read)
+  }
+
+  /// What the project's payment addresses hold, one total per asset, from its holdings
+  /// index: the account's balance counts it with its own addresses. Silent when the project
+  /// serves no index to this device (no permission, an older server): the last totals stay.
+  private func refreshPaymentTotals(_ wallet: Wallet, _ connection: PathConnection) async {
+    struct Totals: Decodable { var assets: [HoldingTotal]? }
+    guard
+      let json = try? await background({
+        try wallet.holdings(origin: connection.origin, project: connection.project)
+      }),
+      let assets = (try? SendCoding.decode(Totals.self, json))?.assets
+    else { return }
+    let root = "m/44'/60'/\(connection.slot)'/1"
+    let date = Date()
+    for asset in snapshot.usableAssets {
+      let total = assets.first { $0.asset == asset.id }?.total ?? "0"
+      snapshot.settings.balances[LocalSettings.balanceKey(path: root, asset: asset.id)] =
+        CachedBalance(atomic: total, date: date)
+    }
   }
 
   /// The network's endpoints that answer for it, in the user's order (the selected one

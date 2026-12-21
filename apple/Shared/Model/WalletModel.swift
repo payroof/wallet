@@ -56,8 +56,15 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
   private(set) var closingSession = false
   /// Public addresses by derivation path, derived on device as views need them.
   private(set) var addresses: [String: String] = [:]
-  /// Where each step of the plan being carried out stands. Nil when none is.
-  private(set) var progress: [StepProgress]?
+  /// Where the send being carried out stands. Nil when none is.
+  private(set) var progress: SendRun?
+  /// A send stopped by a network problem: its plan and journal are kept, and it can go on.
+  private(set) var interrupted = false
+  /// A send that was interrupted earlier (the app closed or locked mid-way) and can be
+  /// picked up again. Read from the journal when the wallet unlocks.
+  private(set) var pendingSend: PendingSend?
+  /// The review on screen is an interrupted send being picked up, not a new one.
+  private(set) var resuming = false
   /// What the running refresh is reading. Nil when none runs.
   private(set) var refreshStep: RefreshStep?
   /// The account the running refresh reads. Nil when none runs.
@@ -76,7 +83,7 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
     UInt32(exactly: UserDefaults.standard.integer(forKey: WalletStorageKey.account.rawValue)) ?? 0
   }
 
-  @ObservationIgnored private let worker = WalletWorker()
+  @ObservationIgnored let worker = WalletWorker()
   /// Increments on lock: results of work started before it are dropped.
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var refreshRun: Task<Void, Never>?
@@ -130,7 +137,15 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
     switch command {
     case .load: loadState = .loading
     case .deviceUnlock, .enableDeviceUnlock: authenticating = true
-    case .plan, .confirmPlan(false): progress = nil
+    case .plan: progress = nil
+    case .confirmPlan(false):
+      progress = nil
+      interrupted = false
+      resuming = false
+    case .resumeSend: resuming = true
+    case .discardSend:
+      pendingSend = nil
+      resuming = false
     default: break
     }
     if operation == .session { generatedWords = "" }
@@ -169,7 +184,9 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
   private func apply(_ snapshot: WalletSnapshot, selecting created: UInt32? = nil) {
     guard snapshot.revision > state.revision else { return }
     let previous = state.projects.map(\.slot)
+    let wasUnlocked = state.unlocked
     state = snapshot
+    if state.unlocked && !wasUnlocked { checkPending() }
     if let created, state.projects.contains(where: { $0.slot == created }) {
       account = created
     }
@@ -192,9 +209,11 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
       setHidden(id, visible)
     case .plan, .confirmPlan:
       state.plan = nil
+      state.planMore = false
       state.planEndpoint = nil
       state.planAsset = nil
       progress = nil
+      resuming = false
     default: break
     }
     if let key = (error as? WalletUserError)?.revokedConnection {
@@ -423,50 +442,68 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
   private func take(_ snapshot: WalletSnapshot, _ ticket: Int? = nil) {
     if current(ticket) { apply(snapshot) }
   }
-  /// Carries out the reviewed plan: confirms it, then signs and broadcasts its steps in
-  /// order (a step waits in the worker for the ones it depends on). The send operation
-  /// runs throughout, so the idle lock never interrupts it. Locking by hand drops the
-  /// plan. `progress` shows each step. A failure stops here and keeps the review open
-  /// to show which step it was.
+  /// Carries out the reviewed plan: confirms it, then asks the core for rounds until the
+  /// send is finished: each round signs the transfers that are ready, journals them, sends
+  /// them and follows the receipts. The send operation runs throughout, so the idle lock
+  /// never interrupts it. Locking by hand drops the plan, but not the journal: the send
+  /// can be picked up again. `progress` shows where it stands. A failure stops here and
+  /// keeps the review open to go on from.
   func send() {
     guard canRun(.send), let plan = state.plan else { return }
-    let slot = account
+    let slot = WalletWorker.slot(ofPath: plan.steps.first?.payerPath ?? "") ?? account
+    let more = state.planMore
     running.insert(.send)
     feedback = nil
-    progress = Array(repeating: .pending, count: plan.steps.count)
+    interrupted = false
+    progress = SendRun.starting(plan)
     let ticket = generation
     Task {
       defer { finished(.send) }
       await networkReady()
-      var index = -1
-      var hashes: [String] = []
       do {
         apply(try await worker.perform(.confirmPlan(true)).snapshot)
-        for position in plan.steps.indices {
-          index = position
-          progress?[position] = .working
-          let result = try await worker.perform(.step(position))
+        var last: SendRun?
+        while last?.finished != true {
+          let result = try await worker.perform(.sendRound)
           guard generation == ticket else { return }
           apply(result.snapshot)
-          progress?[position] = .sent(result.hash ?? "")
-          if let hash = result.hash, !hash.isEmpty { hashes.append(hash) }
+          guard let run = result.run else { break }
+          last = run
+          progress = run
+          if !run.finished { try await Task.sleep(for: .seconds(2)) }
         }
+        guard let last else { return }
         progress = nil
+        resuming = false
+        pendingSend = nil
+        let hashes = last.steps.compactMap(\.hash)
         submission = TransferSubmission(
           slot: slot, chain: plan.network, asset: plan.asset, amount: plan.amount,
           recipient: plan.recipient, transactions: hashes, date: Date())
-        feedback = WalletFeedback(message: "Transfer sent.", kind: .success)
+        if last.failed == 0 {
+          feedback = WalletFeedback(
+            message: more
+              ? "Transfer sent. More payments are waiting: send again to move the rest."
+              : "Transfer sent.", kind: .success)
+        } else {
+          feedback = WalletFeedback(
+            message:
+              "\(last.transfersDone) of \(last.transfers) transfers went out. The others weren't sent and nothing was lost: send again to retry them.",
+            kind: .warning)
+        }
         followSent(slot: slot, chain: plan.network)
+      } catch is CancellationError {
       } catch {
         guard generation == ticket else { return }
-        if index >= 0 {
-          progress?[index] = .failed
-          failed(.step(index), error)
-        } else {
-          failed(.confirmPlan(true), error)
-        }
+        interrupted = true
+        failed(.sendRound, error)
       }
     }
+  }
+
+  /// Reads the journal: whether a send was interrupted and can be picked up.
+  func checkPending() {
+    Task { pendingSend = await worker.pendingSend() }
   }
 
   /// After a send: pending receipts are checked every few seconds (for up to ten
@@ -520,10 +557,14 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
     state.unlocked = false
     state.address = nil
     state.plan = nil
+    state.planMore = false
     state.access = nil
     state.planEndpoint = nil
     state.planAsset = nil
     progress = nil
+    interrupted = false
+    resuming = false
+    pendingSend = nil
     addresses = [:]
     generatedWords = ""
     issuedToken = ""

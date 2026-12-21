@@ -68,6 +68,11 @@ impl Vault {
         format!("{AAD_DOMAIN}:{}:{purpose}", self.wallet_id)
     }
     pub fn create(wallet_id: String, pin: &str, secrets: &[u8]) -> anyhow::Result<Self> {
+        // `unlock` refuses a longer ID, so a vault with one could never be opened again.
+        anyhow::ensure!(
+            !wallet_id.is_empty() && wallet_id.len() <= MAX_WALLET_ID,
+            "invalid wallet id"
+        );
         let kdf = Kdf {
             algorithm: KDF_ALGORITHM.into(),
             memory_kib: KDF_MEMORY_KIB,
@@ -140,6 +145,12 @@ mod tests {
         assert_eq!(*dek, *k);
         v.wallet_id = "other".into();
         assert!(v.read(&k).is_err());
+    }
+    #[test]
+    fn an_id_that_could_never_unlock_is_refused_at_creation() {
+        assert!(Vault::create("x".repeat(MAX_WALLET_ID + 1), "123456", b"s").is_err());
+        assert!(Vault::create(String::new(), "123456", b"s").is_err());
+        assert!(Vault::create("x".repeat(MAX_WALLET_ID), "123456", b"s").is_ok());
     }
     #[test]
     fn bound_before_allocation() {

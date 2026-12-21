@@ -1,6 +1,7 @@
 use wallet::{
-    api, mnemonic, pairing,
-    path_source::{self, Imported},
+    mnemonic,
+    path_source::{self, PaymentFeed},
+    payroof::{api, pairing},
     projects::Projects,
     spending::{EvmSigner, WalletSigner},
     state::UnlockSession,
@@ -47,39 +48,40 @@ fn development_allows_only_http_on_explicit_loopback() {
         assert!(wallet::networks::validate_rpc(url, true).is_err());
     }
 }
+const SOURCE: &str = "https://api.example#test-project";
+fn feed() -> PaymentFeed {
+    let mut feed = PaymentFeed::default();
+    feed.bind(SOURCE);
+    feed
+}
 #[test]
-fn rejected_feed_page_cannot_import_partial_paths_or_advance_cursor() {
-    let mut imported = Imported::default();
+fn rejected_feed_page_cannot_advance_the_index_or_cursor() {
+    let mut feed = feed();
     let root = "m/44'/60'/0'/0";
-    imported
-        .apply(
+    feed.apply(
+        SOURCE,
+        root,
+        "confirmed",
+        &format!("{root}/0\n"),
+        "first".into(),
+    )
+    .unwrap();
+    let before = serde_json::to_string(&feed).unwrap();
+    assert!(
+        feed.apply(
+            SOURCE,
             root,
             "confirmed",
-            &format!("{root}/0\n"),
-            "first".into(),
-            WORDS,
-            "",
+            &format!("{root}/1\nm/44'/60'/1'/0/0"),
+            "bad".into(),
         )
-        .unwrap();
-    let before = serde_json::to_string(&imported).unwrap();
-    assert!(
-        imported
-            .apply(
-                root,
-                "confirmed",
-                &format!("{root}/1\nm/44'/60'/1'/0/0"),
-                "bad".into(),
-                WORDS,
-                ""
-            )
-            .is_err()
+        .is_err()
     );
-    assert_eq!(serde_json::to_string(&imported).unwrap(), before);
-    imported
-        .apply(root, "all", &format!("{root}/1"), "all".into(), WORDS, "")
+    assert_eq!(serde_json::to_string(&feed).unwrap(), before);
+    feed.apply(SOURCE, root, "all", &format!("{root}/1"), "all".into())
         .unwrap();
-    assert_eq!(imported.confirmed_cursor.as_deref(), Some("first"));
-    assert_eq!(imported.all_cursor.as_deref(), Some("all"));
+    assert_eq!(feed.cursor("confirmed").unwrap(), Some("first"));
+    assert_eq!(feed.cursor("all").unwrap(), Some("all"));
 }
 #[test]
 fn slot_tombstones_survive_serialization_and_exact_addresses_are_idempotent() {
@@ -208,46 +210,84 @@ fn imported_paths_are_exact_canonical_children_only() {
 #[test]
 fn feed_processing_is_idempotent_and_commits_only_complete_valid_pages() {
     let root = "m/44'/60'/0'/0";
-    let mut imported = Imported::default();
-    imported
-        .apply(
+    let mut feed = feed();
+    assert_eq!(
+        feed.apply(
+            SOURCE,
             root,
             "confirmed",
             &format!("{root}/0\r\n{root}/0\n"),
             "c1".into(),
-            WORDS,
-            "",
         )
-        .unwrap();
-    assert_eq!(imported.addresses.len(), 1);
-    assert_eq!(
-        imported.addresses[&format!("{root}/0")],
-        "0x9858effd232b4033e47d90003d41ec34ecaeda94"
+        .unwrap(),
+        2
     );
-    imported
-        .apply(root, "all", &format!("{root}/1"), "a1".into(), WORDS, "")
-        .unwrap();
-    let before = serde_json::to_string(&imported).unwrap();
-    for (scope, page, words) in [
-        ("all", format!("{root}/2\n{root}/00"), WORDS),
-        ("confirmed", format!("{root}/2\n\n{root}/3"), WORDS),
-        ("unknown", format!("{root}/2"), WORDS),
-        ("all", "x".repeat(128_001), WORDS),
-        ("all", format!("{root}/2"), "invalid mnemonic"),
+    assert_eq!(feed.next_index(), 1);
+    // The same path again lies below the high-water mark: nothing new.
+    assert_eq!(
+        feed.apply(
+            SOURCE,
+            root,
+            "confirmed",
+            &format!("{root}/0"),
+            "c1b".into()
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        feed.apply(SOURCE, root, "all", &format!("{root}/1"), "a1".into())
+            .unwrap(),
+        1
+    );
+    let before = serde_json::to_string(&feed).unwrap();
+    for (scope, page) in [
+        ("all", format!("{root}/2\n{root}/00")),
+        ("confirmed", format!("{root}/2\n\n{root}/3")),
+        ("unknown", format!("{root}/2")),
+        ("all", "x".repeat(128_001)),
     ] {
         assert!(
-            imported
-                .apply(root, scope, &page, "bad".into(), words, "")
-                .is_err()
+            feed.apply(SOURCE, root, scope, &page, "bad".into())
+                .is_err(),
+            "{scope}"
         );
-        assert_eq!(serde_json::to_string(&imported).unwrap(), before);
+        assert_eq!(serde_json::to_string(&feed).unwrap(), before);
     }
-    imported
-        .apply(root, "confirmed", "", "c2".into(), WORDS, "")
+    // A feed of another project is never extended with this project's cursors.
+    assert!(
+        feed.apply("https://other.example#x", root, "all", "", "bad".into())
+            .is_err()
+    );
+    feed.apply(SOURCE, root, "confirmed", "", "c2".into())
         .unwrap();
-    assert_eq!(imported.addresses.len(), 2);
-    assert_eq!(imported.confirmed_cursor.as_deref(), Some("c2"));
-    assert_eq!(imported.all_cursor.as_deref(), Some("a1"));
+    assert_eq!(feed.next_index(), 2);
+    assert_eq!(feed.cursor("confirmed").unwrap(), Some("c2"));
+    assert_eq!(feed.cursor("all").unwrap(), Some("a1"));
+    feed.bind("https://other.example#x");
+    assert_eq!(feed, {
+        let mut other = PaymentFeed::default();
+        other.bind("https://other.example#x");
+        other
+    });
+}
+
+#[test]
+fn the_persisted_feed_is_constant_size_however_many_addresses_were_read() {
+    let root = "m/44'/60'/0'/1";
+    let mut feed = feed();
+    let page = (0..200).fold(String::new(), |page, i| page + &format!("{root}/{i}\n"));
+    feed.apply(SOURCE, root, "all", &page, "a0".into()).unwrap();
+    let small = serde_json::to_string(&feed).unwrap().len();
+    for round in 1..50u32 {
+        let page = (0..200).fold(String::new(), |page, i| {
+            page + &format!("{root}/{}\n", round * 200 + i)
+        });
+        feed.apply(SOURCE, root, "all", &page, format!("a{round}"))
+            .unwrap();
+    }
+    assert_eq!(feed.next_index(), 10_000);
+    assert!(serde_json::to_string(&feed).unwrap().len() <= small + 8);
 }
 
 #[test]
@@ -524,27 +564,27 @@ async fn api_feed_cursors_are_encoded_and_failed_import_does_not_commit_sync_sta
         true,
     )
     .unwrap();
-    let mut imported = Imported::default();
+    let mut imported = feed();
     let (page, cursor, more) = client
         .paths("test-project", "confirmed", Some("old+/=&"))
         .await
         .unwrap();
     assert!(more);
     imported
-        .apply(root, "confirmed", &page, cursor, WORDS, "")
+        .apply(SOURCE, root, "confirmed", &page, cursor)
         .unwrap();
     let before = serde_json::to_string(&imported).unwrap();
     let (page, cursor, _) = client
         .paths(
             "test-project",
             "confirmed",
-            imported.confirmed_cursor.as_deref(),
+            imported.cursor("confirmed").unwrap(),
         )
         .await
         .unwrap();
     assert!(
         imported
-            .apply(root, "confirmed", &page, cursor, WORDS, "")
+            .apply(SOURCE, root, "confirmed", &page, cursor)
             .is_err()
     );
     assert_eq!(serde_json::to_string(&imported).unwrap(), before);

@@ -17,8 +17,8 @@ pub fn valid_subdomain(s: &str) -> bool {
 /// What a Stor server asks of a new store: the account a sheet is shared with, and
 /// where its stores live.
 pub async fn info(origin: &str) -> anyhow::Result<Value> {
-    let http = crate::api::client()?;
-    let v = crate::api::bounded_json(
+    let http = crate::http::client()?;
+    let v = crate::http::bounded_json(
         http.get(format!("{origin}/v1/info"))
             .send()
             .await?
@@ -55,8 +55,8 @@ pub async fn create(
         (1..=500).contains(&source.len()) && !source.chars().any(char::is_control),
         "invalid source"
     );
-    let http = crate::api::client()?;
-    let altcha = crate::api::proof(&http, origin, "store").await?;
+    let http = crate::http::client()?;
+    let altcha = crate::payroof::api::proof(&http, origin, "store").await?;
     let response = http
         .post(format!("{origin}/v1/stores"))
         .json(&json!({
@@ -66,7 +66,9 @@ pub async fn create(
         .send()
         .await?;
     let status = response.status();
-    let body = crate::api::bounded_json(response).await.unwrap_or_default();
+    let body = crate::http::bounded_json(response)
+        .await
+        .unwrap_or_default();
     if status.is_success() {
         let store = body["url"]
             .as_str()

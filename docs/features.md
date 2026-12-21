@@ -16,12 +16,19 @@ Recovery words ──▶ encrypted local vault ──▶ local signing ──▶
   Payroof project's payment addresses have their own branch,
   `m/44'/60'/{account}'/1/{index}`, so money sent to the account's own addresses is
   never taken for a customer's payment.
-- **Send and receive**: exact atomic amounts, reviewed recipient, network and maximum
-  fee, local signing. Receipts tracked automatically. QR codes on Receive.
+- **Send and receive**: one Send for everything. Pick an asset (with the account's total
+  balance, own and payment addresses together), an amount or Max, and a recipient; one review
+  says what you send, what the network fee is and how many transfers it takes. The wallet
+  draws on the fewest addresses it needs, pays the gas of addresses that hold none, skips dust
+  and holds back sources screening flags. Exact atomic amounts, local signing, receipts
+  tracked automatically; an interrupted send resumes without paying twice. Advanced exposes
+  the addresses, fee payers, caps and every step. QR codes on Receive. See
+  [send.md](send.md).
 - **Your configuration**: networks, RPC endpoints (the others are fallbacks),
   tokens, block explorers and USD price sources are ordinary, editable settings.
-- **Portfolio**: balances per address, read from the chain. One USD total from
-  the price sources you configure.
+- **Portfolio**: balances per address, read from the chain, and the payment addresses'
+  total from the project's holdings index. One number per asset, one USD total from the
+  price sources you configure.
 - **Activity**: incoming and outgoing transfers of your own addresses and assets, found
   on the device from the chain (optional provider keys or the RPC). The API
   never lists payments.

@@ -29,15 +29,15 @@ xcrun swiftc "$shared/Model/WalletIncomingLink.swift" "$shared/Platform/LocalDev
 
 echo "==> native runtime (Rust core with local-development)"
 target="$(uname -m | sed 's/arm64/aarch64/')-apple-darwin"
-cargo build --locked -p wallet --lib --release --target "$target" \
-  --features local-development --target-dir target/harness
-cargo run --locked --bin uniffi-bindgen -- generate \
+cargo rustc --locked -p wallet --lib --release --crate-type staticlib --target "$target" \
+  --features ffi,local-development --target-dir target/harness
+cargo run --locked --features ffi --bin uniffi-bindgen -- generate \
   --library "target/harness/$target/release/libwallet.a" --language swift \
   --out-dir "$out/bindings" >/dev/null
 xcrun swiftc -parse-as-library -D DEBUG -I "$out/bindings" -Xcc -fmodule-map-file="$out/bindings/walletFFI.modulemap" \
   -L "target/harness/$target/release" -lwallet \
   "$shared"/Model/Worker/*.swift "$shared"/Model/WalletSnapshot.swift "$shared"/Model/WalletCommand.swift "$shared"/Model/SendFees.swift \
-  "$shared"/Model/Formatting.swift "$shared"/Model/Portfolio.swift "$shared"/Model/Domain/*.swift \
+  "$shared"/Model/Formatting.swift "$shared"/Model/ExactAmount.swift "$shared"/Model/Portfolio.swift "$shared"/Model/Domain/*.swift \
   "$shared"/Platform/LocalDevelopment.swift "$shared"/Platform/VaultStorage.swift "$shared"/Platform/DeviceUnlock.swift \
   "$out/bindings/wallet.swift" tests/native-runtime/main.swift -o "$out/native-runtime"
 mkdir -m 700 "$data/runtime"

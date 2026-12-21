@@ -204,7 +204,7 @@ pub fn chain_number(chain: &str) -> anyhow::Result<u64> {
 /// key and no URL.
 pub async fn verify(provider: Provider, key: &str) -> anyhow::Result<()> {
     anyhow::ensure!(valid_key(key), "invalid key");
-    let http = crate::api::client()?;
+    let http = crate::http::client()?;
     if provider == Provider::Etherscan {
         let base = provider
             .indexer(MAINNET)
@@ -219,9 +219,9 @@ pub async fn verify(provider: Provider, key: &str) -> anyhow::Result<()> {
 }
 
 async fn check_rpc(http: &reqwest::Client, url: &str) -> anyhow::Result<()> {
-    let id = crate::balance::rpc(http, url, "eth_chainId", serde_json::json!([])).await?;
+    let id = crate::rpc::rpc(http, url, "eth_chainId", serde_json::json!([])).await?;
     anyhow::ensure!(
-        crate::balance::parse_quantity(&id)? == MAINNET.into(),
+        crate::rpc::parse_quantity(&id)? == MAINNET.into(),
         "not Ethereum mainnet"
     );
     Ok(())
@@ -229,7 +229,7 @@ async fn check_rpc(http: &reqwest::Client, url: &str) -> anyhow::Result<()> {
 
 async fn check_etherscan(http: &reqwest::Client, base: &str, key: &str) -> anyhow::Result<()> {
     let chain = MAINNET.to_string();
-    let body = crate::api::fetch_json(http.get(base).query(&[
+    let body = crate::http::fetch_json(http.get(base).query(&[
         ("chainid", chain.as_str()),
         ("module", "proxy"),
         ("action", "eth_blockNumber"),
@@ -238,7 +238,7 @@ async fn check_etherscan(http: &reqwest::Client, base: &str, key: &str) -> anyho
     .await?;
     // A rejected key answers with status "0" and a text result.
     anyhow::ensure!(body["status"] != "0", "key rejected");
-    crate::balance::parse_quantity(&body["result"])?;
+    crate::rpc::parse_quantity(&body["result"])?;
     Ok(())
 }
 
@@ -297,7 +297,7 @@ mod tests {
 
     #[test]
     fn rpc_keys_are_accepted_only_for_ethereum_mainnet() {
-        let http = crate::api::client().unwrap();
+        let http = crate::http::client().unwrap();
         let (url, request) = serve(r#"{"jsonrpc":"2.0","id":1,"result":"0x1"}"#);
         check(check_rpc(&http, &url)).unwrap();
         assert!(request.join().unwrap().contains("eth_chainId"));
@@ -314,7 +314,7 @@ mod tests {
 
     #[test]
     fn etherscan_keys_are_checked_by_a_block_number() {
-        let http = crate::api::client().unwrap();
+        let http = crate::http::client().unwrap();
         let (url, request) = serve(r#"{"jsonrpc":"2.0","id":1,"result":"0x1312d00"}"#);
         check(check_etherscan(&http, &url, KEY)).unwrap();
         let line = request.join().unwrap();
@@ -333,7 +333,7 @@ mod tests {
 
     #[test]
     fn verification_failures_never_expose_the_key() {
-        let http = crate::api::client().unwrap();
+        let http = crate::http::client().unwrap();
         // Nothing listens on the discard port, so the request fails in transport.
         let url = format!("http://127.0.0.1:9/v2/{KEY}");
         let error = check(check_rpc(&http, &url)).unwrap_err();

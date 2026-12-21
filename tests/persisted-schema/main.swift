@@ -57,4 +57,10 @@ let colorless = String(decoding: stored, as: UTF8.self).replacingOccurrences(
 precondition(colorless != String(decoding: stored, as: UTF8.self))
 precondition((try? LocalSettingsCodec.decode(Data(colorless.utf8))) == nil)
 precondition((try? JSONDecoder().decode(WalletNetwork.self, from: Data("{}".utf8))) == nil)
+// An account stores its own addresses and only how far its payment feed was read, never the
+// payment addresses themselves, so its stored size does not grow with the project.
+let projectJSON = Data(
+  #"{"slot":3,"label":"Shop","paths":["m/44'/60'/3'/0/0"],"payments":{"next_index":1000000}}"#.utf8)
+let card = try JSONDecoder().decode(ProjectCard.self, from: projectJSON)
+precondition(card.slot == 3 && card.paths.count == 1 && card.latestPath == card.paths[0])
 print("Canonical persisted-schema checks passed")

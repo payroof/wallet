@@ -1,44 +1,8 @@
 use crate::ids::{AssetId, ChainId};
+use crate::rpc::{check_chain, parse_quantity, rpc};
 use num_bigint::BigUint;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-pub(crate) async fn rpc(
-    http: &reqwest::Client,
-    endpoint: &str,
-    method: &str,
-    params: Value,
-) -> anyhow::Result<Value> {
-    let v = crate::api::fetch_json(
-        http.post(endpoint)
-            .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})),
-    )
-    .await?;
-    anyhow::ensure!(v.get("error").is_none(), "RPC request rejected");
-    Ok(v.get("result")
-        .ok_or_else(|| anyhow::anyhow!("missing RPC result"))?
-        .clone())
-}
-pub(crate) fn parse_quantity(value: &Value) -> anyhow::Result<BigUint> {
-    let s = value
-        .as_str()
-        .and_then(|s| s.strip_prefix("0x"))
-        .ok_or_else(|| anyhow::anyhow!("invalid RPC integer"))?;
-    anyhow::ensure!(!s.is_empty() && s.len() <= 64, "integer overflow");
-    BigUint::parse_bytes(s.as_bytes(), 16).ok_or_else(|| anyhow::anyhow!("invalid RPC integer"))
-}
-pub async fn check_chain(
-    http: &reqwest::Client,
-    endpoint: &str,
-    chain: &str,
-) -> anyhow::Result<()> {
-    let actual = parse_quantity(&rpc(http, endpoint, "eth_chainId", json!([])).await?)?;
-    let expected: ChainId = chain.parse()?;
-    anyhow::ensure!(
-        BigUint::from(expected.number()) == actual,
-        "RPC chain mismatch"
-    );
-    Ok(())
-}
 pub async fn balance(
     endpoint: &str,
     chain: &str,
@@ -58,7 +22,19 @@ pub async fn balance(
         .fold(BigUint::default(), |sum, v| sum + v)
         .to_string())
 }
-/// Per-address balances in input order, after one RPC chain-identity check.
+/// The `eth_call` / `eth_getBalance` that reads `address`'s balance of `asset`.
+pub(crate) fn balance_call(asset: &AssetId, address: &str) -> (&'static str, Value) {
+    match asset.contract() {
+        Some(contract) => (
+            "eth_call",
+            json!([{"to": contract, "data": format!("0x70a08231000000000000000000000000{}", &address[2..])}, "latest"]),
+        ),
+        None => ("eth_getBalance", json!([address, "latest"])),
+    }
+}
+
+/// Per-address balances in input order, after one RPC chain-identity check. The reads are
+/// sent as JSON-RPC batches, so thousands of addresses cost a few dozen requests.
 pub async fn balances(
     endpoint: &str,
     chain: &str,
@@ -67,30 +43,31 @@ pub async fn balances(
     development: bool,
 ) -> anyhow::Result<Vec<BigUint>> {
     crate::networks::validate_rpc(endpoint, development)?;
-    let http = crate::api::client()?;
+    let http = crate::http::client()?;
     check_chain(&http, endpoint, chain).await?;
     let asset: AssetId = asset.parse()?;
     anyhow::ensure!(
         asset.chain == chain.parse::<ChainId>()?,
         "asset chain mismatch"
     );
-    let mut values = Vec::with_capacity(addresses.len());
     for address in addresses {
         crate::assets::address(address)?;
-        let value = if let Some(contract) = asset.contract() {
-            rpc(&http,endpoint,"eth_call",json!([{"to":contract,"data":format!("0x70a08231000000000000000000000000{}",&address[2..])},"latest"])).await?
-        } else {
-            rpc(
-                &http,
-                endpoint,
-                "eth_getBalance",
-                json!([address, "latest"]),
-            )
-            .await?
-        };
-        values.push(parse_quantity(&value)?);
     }
-    Ok(values)
+    let calls: Vec<_> = addresses
+        .iter()
+        .map(|address| balance_call(&asset, address))
+        .collect();
+    crate::rpc::rpc_many(&http, endpoint, &calls)
+        .await?
+        .iter()
+        .map(|value| {
+            parse_quantity(
+                value
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("balance unavailable"))?,
+            )
+        })
+        .collect()
 }
 /// What a token contract says about itself, read with `eth_call` after a chain check.
 /// A symbol proves nothing about authenticity. It only saves typing.
@@ -108,7 +85,7 @@ pub async fn token_details(
 ) -> anyhow::Result<TokenDetails> {
     crate::networks::validate_rpc(endpoint, development)?;
     crate::assets::address(contract)?;
-    let http = crate::api::client()?;
+    let http = crate::http::client()?;
     check_chain(&http, endpoint, chain).await?;
     let code = rpc(&http, endpoint, "eth_getCode", json!([contract, "latest"])).await?;
     anyhow::ensure!(

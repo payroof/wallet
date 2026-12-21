@@ -47,9 +47,15 @@ extension SendProblem {
       return asset.isNative
         ? "You can send up to \(most) \(asset.symbol): the network fee is paid from the same balance."
         : "You can send up to \(most) \(asset.symbol): that's all this account holds."
-    case .noSponsor(_, let needed):
+    case .noGasPayer(_, let needed):
       return
-        "No address holds enough \(coin.symbol) for fees (needs up to \(ExactAmount.rounded(needed, decimals: coin.decimals, rounding: .up)))."
+        "No address holds enough \(coin.symbol) to pay the network fee for these transfers (about \(ExactAmount.rounded(needed, decimals: coin.decimals, rounding: .up)) needed). Add some \(coin.symbol) to one of your addresses."
+    case .feeBudget(_, let needed):
+      return
+        "Your fee budget is too small: one transfer alone needs up to \(ExactAmount.rounded(needed, decimals: coin.decimals, rounding: .up)) \(coin.symbol). Raise it under Advanced."
+    case .feeAboveCap:
+      return
+        "The network fee is above your limit right now. Try again later or raise the limit under Advanced."
     case .noAddresses:
       return "This account has no addresses yet."
     }

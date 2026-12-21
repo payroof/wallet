@@ -43,6 +43,8 @@ extension WalletWorker {
       (try? decode(
         [String: [ValuePoint]].self, try storage?.readChecked("values.json") ?? "{}"))
       ?? [:]
+    // The send settings and screening list hold no secret. A damaged file starts over.
+    try? loaded.sendLoad(documentJson: try storage?.readChecked("send.json") ?? "")
     wallet = loaded
     return outcome
   }
@@ -128,6 +130,7 @@ extension WalletWorker {
   /// Forgets the session key and everything shown only while unlocked.
   func lock() -> Outcome {
     wallet?.lock()
+    sendKey = nil
     snapshot.unlocked = false
     snapshot.address = nil
     clearPlan()

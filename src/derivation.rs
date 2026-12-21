@@ -43,24 +43,59 @@ pub fn derive_public_child(watch: &WatchKey, index: u32) -> Result<PublicKey, De
     if index >= HARDENED {
         return Err(DeriveError::Hardened);
     }
-    let (pk_bytes, chain_code) = decode_watch_key(watch)?;
-    let parent = PublicKey::from_sec1_bytes(&pk_bytes).map_err(|_| DeriveError::InvalidWatchKey)?;
-    let mut mac =
-        Hmac::<Sha512>::new_from_slice(&chain_code).map_err(|_| DeriveError::InvalidWatchKey)?;
-    mac.update(&pk_bytes);
-    mac.update(&index.to_be_bytes());
-    let i = mac.finalize().into_bytes();
-    let il = *i.first_chunk::<32>().ok_or(DeriveError::InvalidChild)?;
-    let scalar = Option::<Scalar>::from(Scalar::from_repr(FieldBytes::from(il)))
-        .ok_or(DeriveError::InvalidChild)?;
-    if bool::from(scalar.is_zero()) {
-        return Err(DeriveError::InvalidChild);
+    Deriver::new(watch)?.child(index)
+}
+
+/// Public child derivation prepared once for a watch key, so deriving many consecutive
+/// addresses (a send reads thousands) does not decode and validate the key each time.
+/// Needs no secret: it works from the watch root alone.
+pub struct Deriver {
+    parent: PublicKey,
+    parent_bytes: [u8; 33],
+    chain_code: [u8; 32],
+}
+
+impl Deriver {
+    /// Validates the watch key.
+    pub fn new(watch: &WatchKey) -> Result<Self, DeriveError> {
+        let (parent_bytes, chain_code) = decode_watch_key(watch)?;
+        let parent =
+            PublicKey::from_sec1_bytes(&parent_bytes).map_err(|_| DeriveError::InvalidWatchKey)?;
+        Ok(Self {
+            parent,
+            parent_bytes,
+            chain_code,
+        })
     }
-    let point = ProjectivePoint::GENERATOR * scalar + ProjectivePoint::from(*parent.as_affine());
-    if bool::from(point.is_identity()) {
-        return Err(DeriveError::InvalidChild);
+
+    /// The non-hardened child `index` of the watch key.
+    pub fn child(&self, index: u32) -> Result<PublicKey, DeriveError> {
+        if index >= HARDENED {
+            return Err(DeriveError::Hardened);
+        }
+        let mut mac = Hmac::<Sha512>::new_from_slice(&self.chain_code)
+            .map_err(|_| DeriveError::InvalidWatchKey)?;
+        mac.update(&self.parent_bytes);
+        mac.update(&index.to_be_bytes());
+        let i = mac.finalize().into_bytes();
+        let il = *i.first_chunk::<32>().ok_or(DeriveError::InvalidChild)?;
+        let scalar = Option::<Scalar>::from(Scalar::from_repr(FieldBytes::from(il)))
+            .ok_or(DeriveError::InvalidChild)?;
+        if bool::from(scalar.is_zero()) {
+            return Err(DeriveError::InvalidChild);
+        }
+        let point =
+            ProjectivePoint::GENERATOR * scalar + ProjectivePoint::from(*self.parent.as_affine());
+        if bool::from(point.is_identity()) {
+            return Err(DeriveError::InvalidChild);
+        }
+        PublicKey::from_affine(point.to_affine()).map_err(|_| DeriveError::InvalidChild)
     }
-    PublicKey::from_affine(point.to_affine()).map_err(|_| DeriveError::InvalidChild)
+
+    /// The EVM address of child `index`.
+    pub fn address(&self, index: u32) -> Result<String, DeriveError> {
+        Ok(evm_address(&self.child(index)?))
+    }
 }
 
 pub fn evm_address(pubkey: &PublicKey) -> String {
@@ -88,17 +123,34 @@ pub fn payment_root(slot: u32) -> anyhow::Result<String> {
     anyhow::ensure!(slot < HARDENED, "slot exhausted");
     Ok(format!("m/44'/60'/{slot}'/1"))
 }
+/// The private key at `path` of the wallet, wiped on drop.
 pub fn private_key(
     mnemonic: &str,
     passphrase: &str,
     path: &str,
 ) -> anyhow::Result<Zeroizing<[u8; 32]>> {
-    let path: DerivationPath = path.parse()?;
-    anyhow::ensure!(path.to_string().split('/').count() <= 12, "path too deep");
-    let seed = crate::mnemonic::seed(mnemonic, passphrase)?;
-    let key = XPrv::derive_from_path(&*seed, &path)?;
-    Ok(Zeroizing::new(key.private_key().to_bytes().into()))
+    KeyChain::new(mnemonic, passphrase)?.private_key(path)
 }
+/// The BIP-39 seed of an unlocked wallet, kept to derive many private keys without
+/// stretching the mnemonic again for each one (that costs thousands of HMAC rounds).
+/// Wiped on drop. Hand it out only to code that signs.
+pub struct KeyChain(Zeroizing<[u8; 64]>);
+
+impl KeyChain {
+    /// Stretches the mnemonic and passphrase into the seed.
+    pub fn new(mnemonic: &str, passphrase: &str) -> anyhow::Result<Self> {
+        Ok(Self(crate::mnemonic::seed(mnemonic, passphrase)?))
+    }
+
+    /// The private key at `path`, wiped on drop.
+    pub fn private_key(&self, path: &str) -> anyhow::Result<Zeroizing<[u8; 32]>> {
+        let path: DerivationPath = path.parse()?;
+        anyhow::ensure!(path.to_string().split('/').count() <= 12, "path too deep");
+        let key = XPrv::derive_from_path(&*self.0, &path)?;
+        Ok(Zeroizing::new(key.private_key().to_bytes().into()))
+    }
+}
+
 pub fn watch(
     mnemonic: &str,
     passphrase: &str,

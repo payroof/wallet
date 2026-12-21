@@ -1,0 +1,34 @@
+{
+  "note": "On-chain checks the wallet runs through the user's own RPC node. No complete public blacklist exists: these cover only what a contract can answer. Addresses are lowercase. Edit this file to add chains or issuers; a check whose contract has no code on the chain is reported as unchecked, never as clean.",
+  "chains": {
+    "eip155:1": {
+      "sanctions_oracle": { "contract": "0x40c57923924b5c5c5455c48d93317139addac8fb", "label": "Chainalysis sanctions oracle" },
+      "issuers": [
+        { "asset": "eip155:1/erc20:0xdac17f958d2ee523a2206206994597c13d831ec7", "label": "Tether USDT blacklist", "function": "isBlackListed(address)" },
+        { "asset": "eip155:1/erc20:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "label": "Circle USDC blacklist", "function": "isBlacklisted(address)" }
+      ]
+    },
+    "eip155:8453": {
+      "sanctions_oracle": { "contract": "0x3a91a31cb3dc49b4db9ce721f50a9d076c8d739b", "label": "Chainalysis sanctions oracle" },
+      "issuers": [
+        { "asset": "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", "label": "Circle USDC blacklist", "function": "isBlacklisted(address)" }
+      ]
+    },
+    "eip155:137": {
+      "sanctions_oracle": { "contract": "0x40c57923924b5c5c5455c48d93317139addac8fb", "label": "Chainalysis sanctions oracle" },
+      "issuers": [
+        { "asset": "eip155:137/erc20:0x3c499c542cef5e3811e1192ce70d8cc03d5c3359", "label": "Circle USDC blacklist", "function": "isBlacklisted(address)" }
+      ]
+    },
+    "eip155:42161": {
+      "sanctions_oracle": { "contract": "0x40c57923924b5c5c5455c48d93317139addac8fb", "label": "Chainalysis sanctions oracle" },
+      "issuers": [
+        { "asset": "eip155:42161/erc20:0xaf88d065e77c8cc2239327c5edb3a432268e5831", "label": "Circle USDC blacklist", "function": "isBlacklisted(address)" }
+      ]
+    },
+    "eip155:56": {
+      "sanctions_oracle": { "contract": "0x40c57923924b5c5c5455c48d93317139addac8fb", "label": "Chainalysis sanctions oracle" },
+      "issuers": []
+    }
+  }
+}

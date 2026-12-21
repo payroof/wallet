@@ -4,7 +4,7 @@
 //! is validated, and only the wallet's own assets are reported, so airdropped spam never
 //! appears.
 use crate::ids::{AssetId, AssetKind, ChainId};
-use crate::{assets, balance, indexer, providers};
+use crate::{assets, indexer, providers, rpc};
 use num_bigint::BigUint;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -261,10 +261,10 @@ pub async fn scan(request: Request<'_>) -> anyhow::Result<Outcome> {
         development,
     } = request;
     crate::networks::validate_rpc(rpc, development)?;
-    let http = crate::api::client()?;
-    balance::check_chain(&http, rpc, chain).await?;
-    let head = u64::try_from(balance::parse_quantity(
-        &balance::rpc(&http, rpc, "eth_blockNumber", json!([])).await?,
+    let http = crate::http::client()?;
+    rpc::check_chain(&http, rpc, chain).await?;
+    let head = u64::try_from(rpc::parse_quantity(
+        &rpc::rpc(&http, rpc, "eth_blockNumber", json!([])).await?,
     )?)?;
     // A cursor ahead of the head means the chain was reset or replaced: start over.
     cursor.index.retain(|_, at| *at <= head);
@@ -402,7 +402,7 @@ async fn scan_rpc(
         let blocks: BTreeSet<u64> = stamped.iter().flatten().map(|t| t.block).collect();
         let mut times = HashMap::new();
         for number in blocks.into_iter().take(TIMESTAMPS) {
-            let block = balance::rpc(
+            let block = rpc::rpc(
                 http,
                 rpc,
                 "eth_getBlockByNumber",
@@ -420,7 +420,7 @@ async fn scan_rpc(
     }
     if local && found.wanted.native.is_some() {
         for number in start..=end {
-            let block = balance::rpc(
+            let block = rpc::rpc(
                 http,
                 rpc,
                 "eth_getBlockByNumber",
@@ -430,7 +430,7 @@ async fn scan_rpc(
             let mut batch = parse_block(&block, number)?;
             for t in &mut batch {
                 if found.mine.contains(&t.from) || found.mine.contains(&t.to) {
-                    let receipt = balance::rpc(
+                    let receipt = rpc::rpc(
                         http,
                         rpc,
                         "eth_getTransactionReceipt",
@@ -478,7 +478,7 @@ async fn token_logs(
                     "fromBlock": format!("0x{from:x}"), "toBlock": format!("0x{to:x}"),
                     "address": contracts, "topics": topics
                 }]);
-                match balance::rpc(http, rpc, "eth_getLogs", filter).await {
+                match rpc::rpc(http, rpc, "eth_getLogs", filter).await {
                     Ok(logs) => batch.push(parse_logs(&logs, &found.wanted.tokens, from, to)?),
                     Err(error) => {
                         refused = Some(error);
@@ -518,7 +518,7 @@ pub(crate) fn hash_value(value: &Value) -> anyhow::Result<String> {
 }
 
 pub(crate) fn quantity_u64(value: &Value) -> anyhow::Result<u64> {
-    Ok(u64::try_from(balance::parse_quantity(value)?)?)
+    Ok(u64::try_from(rpc::parse_quantity(value)?)?)
 }
 
 fn in_range(block: u64, start: u64, end: u64) -> anyhow::Result<u64> {
@@ -568,7 +568,7 @@ fn parse_logs(
             .as_str()
             .filter(|d| d.len() == 66 && d.starts_with("0x"))
             .ok_or_else(|| anyhow::anyhow!("invalid data"))?;
-        let amount = balance::parse_quantity(&json!(data))?.to_string();
+        let amount = rpc::parse_quantity(&json!(data))?.to_string();
         let block = in_range(quantity_u64(&log["blockNumber"])?, start, end)?;
         parsed.push((
             (block, quantity_u64(&log["logIndex"])?),
@@ -601,7 +601,7 @@ fn parse_block(block: &Value, number: u64) -> anyhow::Result<Vec<Transfer>> {
         .ok_or_else(|| anyhow::anyhow!("invalid block"))?;
     let mut list = Vec::new();
     for tx in txs {
-        let value: BigUint = balance::parse_quantity(&tx["value"])?;
+        let value: BigUint = rpc::parse_quantity(&tx["value"])?;
         if tx["to"].is_null() || value == BigUint::default() {
             continue;
         }

@@ -60,11 +60,7 @@ extension WalletWorker {
       try? storage?.write("values.json", encode(snapshot.values))
     }
     if planSlot == slot {
-      snapshot.plan = nil
-      snapshot.planEndpoint = nil
-      snapshot.planAsset = nil
-      planSlot = nil
-      planHashes = [:]
+      clearPlan()
     }
     try save()
     return Outcome(
@@ -139,7 +135,7 @@ extension WalletWorker {
         : "Account connected. The public watch root was verified.")
   }
 
-  /// Adds the addresses the project handed out since the last look.
+  /// Reads the payment addresses the project handed out since the last look.
   func sync(origin: String, project: String, slot: UInt32) async throws -> Outcome {
     let wallet = try unlockedWallet()
     guard
@@ -161,10 +157,6 @@ extension WalletWorker {
     try wallet.disconnect(origin: origin, project: project)
     snapshot.settings.connections.removeAll { $0.id == key }
     try save()
-    var sources = try importedSources()
-    if sources.removeValue(forKey: key) != nil {
-      try storage?.write("sources.json", encode(sources))
-    }
     snapshot.revokedConnections.remove(key)
     if snapshot.grantsConnection == key {
       snapshot.grants = []
@@ -176,38 +168,30 @@ extension WalletWorker {
     )
   }
 
-  /// Adds the project's allocated addresses to the account, a page at a time, until a
-  /// page adds nothing new. Returns how many addresses were added.
+  /// Reads the project's allocated payment addresses, a page at a time, until the feed has no
+  /// more pages. The core keeps only how far it has read, not the addresses: they are
+  /// derived from the public watch key when sending. Returns how many were new.
   @discardableResult
   func discover(_ wallet: Wallet, _ connection: PathConnection, scope: String, pages: Int)
     async throws -> Int
   {
-    struct Imported: Decodable { var addresses: [String: String] }
+    struct Page: Decodable {
+      var added: Int
+      var more: Bool
+    }
     var added = 0
     for _ in 0..<pages {
-      let previous = try importedSources()[connection.id] ?? ""
-      let before = try previous.isEmpty ? 0 : decode(Imported.self, previous).addresses.count
-      let page = try await withAPIAccess(
-        wallet, origin: connection.origin, project: connection.project
-      ) {
-        try wallet.sync(
-          origin: connection.origin, project: connection.project, slot: connection.slot,
-          importedJson: previous, scope: scope)
-      }
-      // The core added the payment addresses to the account. Only count them here.
-      let imported = try decode(Imported.self, page)
-      // Read again: another connection's discovery may have written meanwhile.
-      var sources = try importedSources()
-      sources[connection.id] = page
-      try storage?.write("sources.json", encode(sources))
-      let count = imported.addresses.count - before
-      added += max(0, count)
-      if count <= 0 { break }
+      let page = try decode(
+        Page.self,
+        try await withAPIAccess(wallet, origin: connection.origin, project: connection.project) {
+          try wallet.sync(
+            origin: connection.origin, project: connection.project, slot: connection.slot,
+            scope: scope)
+        })
+      added += page.added
+      if !page.more { break }
     }
     return added
-  }
-  private func importedSources() throws -> [String: String] {
-    try decode([String: String].self, try storage?.readChecked("sources.json") ?? "{}")
   }
 
   /// Runs an authenticated API call in the background. If it fails because the API no

@@ -1,8 +1,8 @@
 # Architecture
 
 Both Apple hosts compile `apple/Shared/` directly: one implementation of the domain
-models, exact decimal arithmetic, the worker, presentation state, design system and
-screens. Host folders (`ios/`, `macos/`) contain only entry points, assets, the
+models, the worker, presentation state, design system and screens. Business logic (exact
+amounts, fees, plans, thresholds, screening, persistence formats) lives in the Rust core. Host folders (`ios/`, `macos/`) contain only entry points, assets, the
 iOS camera scanner and tests. One primary type per file. The file is named after it.
 
 ```
@@ -14,7 +14,7 @@ Shared/
     Worker/       WalletWorker, the Rust/RPC/persistence boundary: one file per
                   domain (session, accounts and API, networks, assets, send, refresh)
     Domain/       Codable records: networks, assets, transfers, accounts, Payroof API,
-                  persisted settings (one strict schema), ExactAmount
+                  persisted settings (one strict schema), the send plan, sources and run reports
   Platform/       VaultStorage, LocalDevelopment, DeviceUnlock, PublicClipboard,
                   UserIdle, the toast window
   DesignSystem/   Theme and accent palette, layout, buttons, fields, PIN entry,
@@ -80,11 +80,12 @@ Swift stores history per network and account and merges it with locally signed s
 
 The Rust core is the security authority for everything above: `src/` holds
 derivation (`derivation`, `watch_root`), the vault (`vault`, `secret`), RPC reads
-(`balance`, `price`), provider key resolution (`providers`), local activity (`history`, keyed `indexer` sources), the send plan (`plan` for funding
-sources and gas sponsor, `capability`, `eip712` and `abi` for what a token supports and its typed
-signatures, `send` for gathering the facts and running confirmed steps, and `spending` for transaction
+(`balance`, `price`), provider key resolution (`providers`), local activity (`history`, keyed `indexer` sources), the send engine (`send`: `plan` for funding
+sources and gas payers, `source` for feeds of payment addresses, `run` for confirmed steps in
+journaled rounds, `capability`, `eip712` and `abi` for what a token supports and its typed
+signatures, and `spending` for transaction
 signing), the Payroof API client
-(`api`, `pairing`, `path_source`, `recovery`), the Stor client (`stor`) and the UniFFI surface (`ffi`). Each
+(`api`, `holdings`, `pairing`, `recovery`), the path feed position (`path_source`), the Stor client (`stor`) and the UniFFI surface (`ffi`). Each
 blocking FFI call runs its network work on its own single-threaded runtime on the
 calling background thread, after reading what it needs under the wallet's lock and
 releasing it, so calls proceed in parallel and the lock is never held across a request.
@@ -92,30 +93,58 @@ releasing it, so calls proceed in parallel and the lock is never held across a r
 Not supported: chains other than EVM, automatic pairing approval, and Universal Links without signed
 Associated Domains.
 
-## Send plan
+## Send
 
-`plan_send` takes the current account's paths from Rust's own project list (never from
-the host) and returns a reviewable plan or a structured problem. The plan funds the
-amount from the account's addresses (a preferred path first, else one address that covers
-it, else the largest balances) and gives every leg a gas method in order of preference:
-the source pays (`transfer`), a sponsor submits an EIP-3009 `transferWithAuthorization`,
-an EIP-2612 `permit` + `transferFrom`, or a sponsor `top_up` of the exact fee followed by
-the source's `transfer`. The sponsor is the account address with the most native coin
-that covers every fee it fronts. A token's EIP-712 domain and standards are proven with
-`eth_call` only (separator must match on chain). Anything unproven falls back to a
-top-up. Nothing is signed before `confirm_plan(true)`. `execute_step` then signs one
-step at a time in order, checks the chain id, requires successful receipts of its
-dependencies, estimates the real signed call against the reviewed gas ceiling before
-broadcast, and sequences nonces per sender. The plan lasts 15 minutes (120 s to start).
+One engine, `send::Engine`, serves every send. `send_open` starts a session for an asset on
+one account; the account's own paths come from Rust's own project list (never from the
+host), its payment addresses from a `Feed`: the Payroof holdings index (`IndexFeed`, largest
+balance first, keyset pages) or a derived range read to a gap limit. `send_plan` reads as
+many payment addresses as the amount needs (all of them, up to a cap, for Max), reads every
+balance from the chain again, screens it, has the chain simulate each transfer, and builds
+the plan (`send::plan`, pure) or answers with a structured problem. Largest balances go
+first and only as many as needed. Every leg gets a gas method in order of preference: the
+source pays (`transfer`), a gas payer submits an EIP-3009 `transferWithAuthorization`, an
+EIP-2612 `permit` + `transferFrom`, or a payer `top_up` of the exact fee followed by the
+source's `transfer`. The gas payer is the account address with the most coin that covers
+every fee it fronts, or the addresses the user named. A token's EIP-712 domain and standards
+are proven with `eth_call` only (separator must match on chain); anything unproven falls back
+to a top-up.
+
+Nothing is signed before `send_confirm(true)`. `send_round` then signs the steps that are
+ready (at most a round's worth, and a step whose dependency is not mined yet waits), after
+the chain simulated each one and the payer's coin covers it, hands the whole run state to the
+host's `SendJournal`, broadcasts, and follows receipts. `send_resume` picks a journal up:
+it checks it as strictly as a fresh plan (every step pays the plan's recipient, a top-up pays
+exactly its transfer's gas, amounts add up), and the user confirms again. See
+[send.md](send.md).
+
+`screening` (config, checks, list) and `send` are plain Rust; `ffi::send` keeps one session of
+them and hands the host JSON. `ffi::amount` exposes the exact amount functions. The host only
+draws.
+
+## Crate layout and features
+
+| Module | Role |
+|---|---|
+| `mnemonic`, `derivation`, `watch_root`, `vault`, `secret`, `state` | keys, public derivation, encrypted vault, unlock session |
+| `http`, `rpc`, `balance`, `networks`, `providers`, `history`, `price` | untrusted network access, JSON-RPC (single and batched), balances, activity |
+| `spending`, `send` | signing (EIP-155 and EIP-1559), the send engine: sources, plan, run, view |
+| `screening`, `amount` | screening, exact amounts |
+| `payroof` (feature `payroof`) | API client, pairing, recovery key, Stor |
+| `ffi` (feature `ffi`) | UniFFI surface for the apps |
+
+The default build is the standalone core. The Apple build asks for the static library with
+`cargo rustc --crate-type staticlib --features ffi` (see `build-apple.sh`).
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `src/` | Rust core (`wallet`): derivation, vault, RPC, signing, API client. Exposed to Swift with UniFFI |
+| `src/` | Rust core (`wallet`): derivation, vault, RPC, signing, the send engine, screening. The Payroof client and the UniFFI surface are optional features |
 | `apple/Shared/` | The SwiftUI app shared by both platforms |
 | `macos/`, `ios/` | XcodeGen projects, entry points, assets, macOS unit tests |
 | `assets/defaults.json` | Networks, RPCs, tokens and price sources a new wallet starts with |
+| `assets/screening.json` | Which issuer blacklists and sanctions oracle contracts are asked, per chain |
 | `tests/` | Rust integration tests and standalone Swift harnesses |
 
 ## Vault
@@ -141,7 +170,8 @@ DEK, private keys, or Access Tokens.
 - Review the exact API origin, Project, permissions and expiry before allowing.
   Requester names are unverified labels, not merchant identity proofs.
 - API path feeds are public-address discovery, not balance or spending authority.
-  Imported paths must match the locally derived watch root.
+  Every path of a feed must be a child of the locally derived payment root, and only the
+  feed's position is stored, never the addresses.
 - Atomic amounts and signing inputs remain exact. Display/USD estimates never
   drive transaction amounts. RPC network identity is checked before use.
 
