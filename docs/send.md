@@ -66,6 +66,11 @@ Either way memory is bounded by `max_sources`.
 
 ## Collecting from deposit contracts
 
+Wallet 0.6.0 supports the Payroof 0.8.0 build only. Its CREATE2 factory is
+`0x614F5C0e496C08820d5e4db852F812429B8fe333`. Check the
+[network deployment records](https://payroof.github.io/payroof/contracts) and
+[review status](https://payroof.github.io/payroof/contract-review) before use.
+
 `sweep_preview` plans the factory calls that move one asset from a project's deposit
 contracts to the merchant (`m/44'/60'/{account}'/0/0`), who pays the gas. It works without
 Payroof: the addresses come from `payments.json`.
@@ -76,8 +81,8 @@ Payroof: the addresses come from `payments.json`.
   and every address left out with its reason: excluded by the owner, flagged, frozen, would
   fail, or only a deferred fee left. Where calculated and received differ (a token that
   charges for transfers, addresses that fail) it says why.
-* The factory must be the one the wallet derives addresses with, with the expected deposit
-  code hash. The chain simulates each batch before the preview and again before signing; a
+* The factory must be the one the wallet derives addresses with, with both the expected runtime
+  code and deposit creation code hash. The chain simulates each batch before the preview and again before signing; a
   batch that would now pay less than reviewed, or need more gas, is not signed.
 * `send_confirm` and `send_round` carry the preview out, journaled and resumable like a send.
   A transaction can succeed while one address inside it fails; a check of the balances shows

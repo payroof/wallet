@@ -51,7 +51,7 @@ From then on every order gets an address of its own, and the money is still only
 | Choose | When |
 |---|---|
 | **Regular addresses** | The usual choice. The Wallet signs for each address and sends from all of them |
-| **Deposit contracts** | You collect many payments in few transactions. The contracts are [not audited](https://payroof.github.io/payroof/contracts) |
+| **Deposit contracts** | Collect many payments in a few transactions. Read the [contract review](https://payroof.github.io/payroof/contract-review) before use; an independent audit is outstanding. |
 
 The choice is final for the project. To sell something right away, create a store under **Stores**; see
 [Stor](https://payroof.github.io/stor/getting-started).

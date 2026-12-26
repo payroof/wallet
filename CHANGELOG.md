@@ -3,6 +3,17 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog, and the project follows Semantic Versioning.
 
+## [0.6.0] - 2026-12-26
+
+### Breaking
+
+- For Payroof 0.8.0: pin the new CREATE2 factory, deposit bytecode and shared vectors.
+  Wallet supports only this contract build. There is no compatibility or migration mode.
+
+### Security
+
+- Check the factory's runtime code hash as well as its deposit code hash before a sweep.
+
 ## [0.5.0] - 2026-12-26
 
 For Payroof 0.7.0. Keys, vault and accounts of 0.4.1 are kept. API connections of 0.4.1 are

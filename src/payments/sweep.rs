@@ -188,8 +188,12 @@ async fn check_factory(http: &reqwest::Client, endpoint: &str) -> anyhow::Result
         json!([create2::DEPLOYED_FACTORY, "latest"]),
     )
     .await?;
-    if code.as_str().is_none_or(|c| c.len() <= 2) {
+    let code = code.as_str().unwrap_or_default();
+    if code.len() <= 2 {
         return Ok(Some(Problem::FactoryMissing));
+    }
+    if !create2::matches_factory(code) {
+        return Ok(Some(Problem::FactoryMismatch));
     }
     let call = json!([{"to": create2::DEPLOYED_FACTORY,
                        "data": abi::query("DEPOSIT_CODE_HASH()", None)?}, "latest"]);

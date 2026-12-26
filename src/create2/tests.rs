@@ -25,6 +25,10 @@ fn the_shared_vectors_hold() {
         DEPLOYED_FACTORY,
         file["deployed_factory"].as_str().unwrap().to_lowercase()
     );
+    assert_eq!(file["factory_runtime_hash"], FACTORY_RUNTIME_HASH);
+    assert!(!matches_factory("0x"));
+    assert!(!matches_factory("0x6000"));
+    assert!(!matches_factory("invalid"));
     let factory = file["factory"].as_str().unwrap();
     for v in file["vectors"].as_array().unwrap() {
         let recipient = v["fee_recipient"].as_str().unwrap().to_lowercase();

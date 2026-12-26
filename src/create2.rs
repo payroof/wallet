@@ -10,7 +10,9 @@ use std::sync::LazyLock;
 
 /// The one deposit factory this version knows: the same address on every chain, deployed
 /// through the deterministic deployment proxy.
-pub const DEPLOYED_FACTORY: &str = "0x955ca370e055519d50d935e5f79f32b3eb54a895";
+pub const DEPLOYED_FACTORY: &str = "0x614f5c0e496c08820d5e4db852f812429b8fe333";
+const FACTORY_RUNTIME_HASH: &str =
+    "0x278f4f53a94372f9d01f6d82754773e69e6c063a9c66f6d0cdbe4061322e7bc8";
 /// The highest fee a deposit contract accepts.
 pub const MAX_FEE_BPS: u16 = 500;
 /// Parts of a whole a fee rate is given in.
@@ -31,6 +33,15 @@ static CREATION: LazyLock<Vec<u8>> = LazyLock::new(|| {
 /// `DEPOSIT_CODE_HASH` must be.
 pub fn deposit_code_hash() -> [u8; 32] {
     keccak(&CREATION)
+}
+
+/// Verify the implementation, not just a getter. Runtime code may exceed the ABI reply limit.
+pub(crate) fn matches_factory(runtime: &str) -> bool {
+    runtime
+        .strip_prefix("0x")
+        .filter(|digits| digits.len() <= 2 * 24_576)
+        .and_then(|digits| hex::decode(digits).ok())
+        .is_some_and(|bytes| abi::hex_data(&keccak(&bytes)) == FACTORY_RUNTIME_HASH)
 }
 
 /// What a deposit's address commits to besides the namespace and the index.

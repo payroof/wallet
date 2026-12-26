@@ -17,8 +17,8 @@ targets:
         excludes: ["*.a"]
     settings:
       base:
-        MARKETING_VERSION: 0.5.0
-        CURRENT_PROJECT_VERSION: 6
+        MARKETING_VERSION: 0.6.0
+        CURRENT_PROJECT_VERSION: 7
         PRODUCT_BUNDLE_IDENTIFIER: top.payroof.wallet
         PRODUCT_NAME: Payroof
         PRODUCT_MODULE_NAME: PayroofWallet
