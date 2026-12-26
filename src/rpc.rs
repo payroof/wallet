@@ -3,11 +3,19 @@
 //! anything is read or signed.
 use crate::ids::ChainId;
 use num_bigint::BigUint;
+use reqwest::{StatusCode, header::RETRY_AFTER};
 use serde_json::{Value, json};
+use std::time::Duration;
 
 /// The most calls one JSON-RPC batch request carries. Public nodes cap batches (often at
 /// 100), so a larger read is split.
 pub const BATCH_LIMIT: usize = 100;
+
+/// Seconds to wait before a read is repeated that the node refused with 429 without saying
+/// how long to wait. Free nodes allow short bursts, so a large read needs some patience.
+const BACKOFF: [u64; 5] = [1, 2, 4, 8, 8];
+/// The longest wait a node's `Retry-After` can ask for.
+const LONGEST_WAIT: u64 = 10;
 
 /// The node answered a call with an `error` object (for example a reverting `eth_call`).
 #[derive(Debug, thiserror::Error)]
@@ -21,17 +29,69 @@ pub async fn rpc(
     method: &str,
     params: Value,
 ) -> anyhow::Result<Value> {
-    let v = crate::http::fetch_json(
-        http.post(endpoint)
-            .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})),
-    )
-    .await?;
-    if v.get("error").is_some() {
+    result(&crate::http::fetch_json(http.post(endpoint).json(&request(1, method, &params))).await?)
+}
+
+/// The body of one call.
+fn request(id: usize, method: &str, params: &Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+}
+
+/// The body of a batch: the id of a call is its position.
+fn batch(calls: &[(&str, Value)]) -> Value {
+    calls
+        .iter()
+        .enumerate()
+        .map(|(id, (method, params))| request(id, method, params))
+        .collect()
+}
+
+/// The result in the answer to one call.
+fn result(answer: &Value) -> anyhow::Result<Value> {
+    if answer.get("error").is_some() {
         return Err(Rejected.into());
     }
-    Ok(v.get("result")
+    Ok(answer
+        .get("result")
         .ok_or_else(|| anyhow::anyhow!("missing RPC result"))?
         .clone())
+}
+
+/// Posts a read. While the node answers 429, the read is repeated after the time it asks
+/// for in `Retry-After`, or after growing pauses; then the 429 is the error.
+async fn read(http: &reqwest::Client, endpoint: &str, body: &Value) -> anyhow::Result<Value> {
+    let mut pauses = BACKOFF.iter();
+    loop {
+        let response = http
+            .post(endpoint)
+            .json(body)
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?;
+        if response.status() == StatusCode::TOO_MANY_REQUESTS
+            && let Some(pause) = pauses.next()
+        {
+            let asked = response
+                .headers()
+                .get(RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()?.parse().ok());
+            let seconds = asked.unwrap_or(*pause).min(LONGEST_WAIT);
+            tokio::time::sleep(Duration::from_secs(seconds)).await;
+            continue;
+        }
+        let response = response
+            .error_for_status()
+            .map_err(reqwest::Error::without_url)?;
+        return crate::http::bounded_json(response).await;
+    }
+}
+
+/// Whether the node still refuses for its rate limit after all pauses of `read`. Reading the
+/// calls of the batch one at a time would only add requests.
+fn rate_limited(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<reqwest::Error>()
+        .is_some_and(|e| e.status() == Some(StatusCode::TOO_MANY_REQUESTS))
 }
 /// A `0x` hex quantity of at most 256 bits.
 pub fn parse_quantity(value: &Value) -> anyhow::Result<BigUint> {
@@ -75,12 +135,7 @@ pub async fn rpc_batch(
         !calls.is_empty() && calls.len() <= BATCH_LIMIT,
         "invalid batch size"
     );
-    let body: Vec<Value> = calls
-        .iter()
-        .enumerate()
-        .map(|(id, (method, params))| json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
-        .collect();
-    let answer = crate::http::fetch_json(http.post(endpoint).json(&body)).await?;
+    let answer = read(http, endpoint, &batch(calls)).await?;
     let answers = answer
         .as_array()
         .filter(|a| a.len() == calls.len())
@@ -107,7 +162,8 @@ pub async fn rpc_batch(
 }
 
 /// Many calls, batched in chunks of `BATCH_LIMIT`; a node that refuses batches is read one
-/// call at a time. A `None` slot is a call the node rejected or answered with null.
+/// call at a time, and one that limits the rate is given time. A `None` slot is a call the
+/// node rejected or answered with null.
 pub async fn rpc_many(
     http: &reqwest::Client,
     endpoint: &str,
@@ -117,9 +173,11 @@ pub async fn rpc_many(
     for chunk in calls.chunks(BATCH_LIMIT) {
         match rpc_batch(http, endpoint, chunk).await {
             Ok(values) => out.extend(values),
+            Err(error) if rate_limited(&error) => return Err(error),
             Err(_) => {
                 for (method, params) in chunk {
-                    out.push(match rpc(http, endpoint, method, params.clone()).await {
+                    let answer = read(http, endpoint, &request(1, method, params)).await?;
+                    out.push(match result(&answer) {
                         Ok(value) => Some(value).filter(|v| !v.is_null()),
                         Err(error) if error.is::<Rejected>() => None,
                         Err(error) => return Err(error),
@@ -172,24 +230,19 @@ pub async fn rpc_reads(
     endpoint: &str,
     calls: &[(&str, Value)],
 ) -> anyhow::Result<Vec<Option<Value>>> {
-    let request = |id: usize, (method, params): &(&str, Value)| json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
     let mut out = Vec::with_capacity(calls.len());
     for chunk in calls.chunks(BATCH_LIMIT) {
-        let body: Vec<Value> = chunk
-            .iter()
-            .enumerate()
-            .map(|(id, call)| request(id, call))
-            .collect();
-        let batch = crate::http::fetch_json(http.post(endpoint).json(&body))
-            .await
-            .ok()
+        let answers = match read(http, endpoint, &batch(chunk)).await {
+            Err(error) if rate_limited(&error) => return Err(error),
+            answer => answer.ok(),
+        };
+        let answers = answers
             .and_then(|answer| answer.as_array().cloned())
             .filter(|answers| answers.len() == chunk.len());
-        let Some(answers) = batch else {
+        let Some(answers) = answers else {
             // A node that refuses batches is read one call at a time.
-            for call in chunk {
-                let answer =
-                    crate::http::fetch_json(http.post(endpoint).json(&request(1, call))).await?;
+            for (method, params) in chunk {
+                let answer = read(http, endpoint, &request(1, method, params)).await?;
                 anyhow::ensure!(answer.is_object(), "invalid RPC answer");
                 out.push(read_item(&answer)?);
             }
@@ -210,4 +263,62 @@ pub async fn rpc_reads(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::Server;
+    use std::sync::{Arc, Mutex};
+
+    /// A node that answers 429 to its first `refusals` requests, and what it was asked.
+    fn limited(refusals: usize) -> (Server, Arc<Mutex<Vec<Value>>>) {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let server = Server::start(Arc::new(move |_, body| {
+            let mut seen = seen.lock().unwrap();
+            seen.push(body.clone());
+            if seen.len() <= refusals {
+                return (429, json!({"error": "slow down"}));
+            }
+            let answer = |call: &Value| json!({"jsonrpc":"2.0","id":call["id"],"result":"0x1"});
+            let answers = body.as_array().unwrap().iter().map(answer).collect();
+            (200, answers)
+        }));
+        (server, asked)
+    }
+
+    #[tokio::test]
+    async fn a_rate_limited_batch_is_repeated_whole() {
+        let http = crate::http::client().unwrap();
+        let calls = vec![("eth_blockNumber", json!([])); 3];
+        let (server, asked) = limited(2);
+        let one = Some(json!("0x1"));
+        assert_eq!(
+            rpc_many(&http, &server.base, &calls).await.unwrap(),
+            vec![one.clone(); 3]
+        );
+        assert_eq!(
+            rpc_reads(&http, &server.base, &calls).await.unwrap(),
+            vec![one; 3]
+        );
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 4);
+        assert!(asked.iter().all(|body| *body == asked[0]));
+        drop(asked);
+        server.finish();
+    }
+
+    #[tokio::test]
+    async fn a_node_that_stays_rate_limited_is_not_flooded_with_single_calls() {
+        let http = crate::http::client().unwrap();
+        let calls = vec![("eth_blockNumber", json!([])); 3];
+        let (server, asked) = limited(usize::MAX);
+        let error = rpc_many(&http, &server.base, &calls).await.unwrap_err();
+        assert!(rate_limited(&error));
+        let error = rpc_reads(&http, &server.base, &calls).await.unwrap_err();
+        assert!(rate_limited(&error));
+        assert_eq!(asked.lock().unwrap().len(), 2 * (BACKOFF.len() + 1));
+        server.finish();
+    }
 }

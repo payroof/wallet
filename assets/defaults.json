@@ -78,6 +78,10 @@
       "transaction_mode": "eip1559",
       "endpoints": [
         {
+          "name": "PublicNode",
+          "url": "https://arbitrum-one-rpc.publicnode.com"
+        },
+        {
           "name": "Arbitrum public RPC",
           "url": "https://arb1.arbitrum.io/rpc"
         },
@@ -90,7 +94,7 @@
           "url": "https://arb-one.api.pocket.network"
         }
       ],
-      "endpoint": "https://arb1.arbitrum.io/rpc",
+      "endpoint": "https://arbitrum-one-rpc.publicnode.com",
       "enabled": true,
       "explorer": "https://arbiscan.io",
       "color": "#28A0F0",

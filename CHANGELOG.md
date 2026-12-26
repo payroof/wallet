@@ -3,6 +3,19 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog, and the project follows Semantic Versioning.
 
+## [0.7.2] - 2026-12-26
+
+### Changed
+
+- Arbitrum One starts with the PublicNode endpoint. The former default allows too few
+  requests to check a new account.
+
+### Fixed
+
+- Connecting a new account to a Payroof server no longer fails on a node that limits the
+  rate. A read refused with 429 is repeated after the time the node asks for; before, its
+  calls were sent again one by one at once, which made the limit worse.
+
 ## [0.7.1] - 2026-12-26
 
 ### Changed
