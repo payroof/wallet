@@ -50,9 +50,9 @@ struct AccountCard: View {
   private var refreshing: Bool { model.isRefreshing(account.slot) }
   /// Connected to a project with a credential the server still accepts.
   private var connected: Bool {
-    model.state.settings.connections.contains {
-      $0.slot == account.slot && !model.state.revokedConnections.contains($0.id)
-    }
+    model.state.project(slot: account.slot).map {
+      $0.connected && !model.state.revokedConnections.contains($0.id)
+    } ?? false
   }
   /// Nothing of this account has been read yet: the sign offers to read it.
   private func unread(_ s: Summary) -> Bool {
@@ -264,7 +264,8 @@ struct AccountCard: View {
   }
   private func stale(_ summary: Summary) -> Bool {
     !refreshing
-      && (oldest(summary).map { WalletFreshness.isStale($0) } == true || !unreadNetworks.isEmpty)
+      && (oldest(summary).map { WalletFreshness.isStale($0) } == true || !unreadNetworks.isEmpty
+        || summary.holdings.contains { $0.payments?.total.caveat != nil })
   }
   private func footnoteIcon(_ summary: Summary) -> String {
     refreshing
@@ -278,6 +279,9 @@ struct AccountCard: View {
     let isStale = stale(summary)
     guard let oldest = oldest(summary) else { return "Not updated yet" }
     var text = (isStale ? "Checked " : "Updated ") + WalletFreshness.relative(oldest)
+    if summary.holdings.contains(where: { $0.payments?.total.caveat != nil }) {
+      text += " · payments incomplete"
+    }
     let excluded = summary.total.excluded
     if !excluded.isEmpty { text += " · excludes " + excluded.joined(separator: ", ") }
     if !unreadNetworks.isEmpty {

@@ -1,6 +1,9 @@
 //! The Payroof server API: an origin-pinned client (redirects and ambient proxies are
 //! disabled by `crate::http::client`) and the account calls built on it.
-use crate::http::{bounded_bytes, bounded_json, client};
+use crate::http::{bounded_json, client};
+/// The canonical form of an API origin.
+pub use crate::networks::api_origin as origin;
+use crate::payments::view::{ProjectView, valid_name};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -10,6 +13,10 @@ const PROJECTS: &str = "/v1/projects";
 const RECOVERY: &str = "/v1/recovery";
 /// The path of all pairing requests. A pairing link ends with `/<id>`.
 pub const PAIRINGS: &str = "/v1/pairings";
+/// The four permissions of a credential.
+pub const PERMISSIONS: [&str; 4] = ["references", "addresses", "webhooks", "access"];
+/// Items asked of one address page: the server's default.
+const ADDRESS_PAGE: usize = 200;
 
 /// Every route of the Payroof API this wallet calls. The only place their paths are
 /// written, so a path is never assembled by hand at a call site.
@@ -19,14 +26,10 @@ pub enum Route<'a> {
     Altcha,
     /// `POST`: registers a project.
     Projects,
-    /// `GET`, `POST`: one project and its account paths.
+    /// `GET`: one project.
     Project(&'a str),
-    /// `GET`: the project's payment paths.
-    ProjectPaths(&'a str),
-    /// `GET`: what the project's payment addresses hold, per asset.
-    Holdings(&'a str),
-    /// `GET`: the payment addresses holding one asset, largest balance first.
-    HoldingAddresses { project: &'a str, asset: &'a str },
+    /// `GET`: where the project was paid.
+    Addresses(&'a str),
     /// `GET`, `POST`: the project's credentials.
     ProjectAccess(&'a str),
     /// `DELETE`: one credential of a project.
@@ -46,13 +49,7 @@ impl Route<'_> {
             Self::Altcha => ALTCHA.to_string(),
             Self::Projects => PROJECTS.to_string(),
             Self::Project(project) => format!("{PROJECTS}/{project}"),
-            Self::ProjectPaths(project) => format!("{PROJECTS}/{project}/paths"),
-            Self::Holdings(project) => format!("{PROJECTS}/{project}/holdings"),
-            // The asset ID holds `/`: it is one path segment, so it is escaped.
-            Self::HoldingAddresses { project, asset } => format!(
-                "{PROJECTS}/{project}/holdings/{}/addresses",
-                asset.replace('/', "%2F")
-            ),
+            Self::Addresses(project) => format!("{PROJECTS}/{project}/addresses"),
             Self::ProjectAccess(project) => format!("{PROJECTS}/{project}/access"),
             Self::AccessGrant { project, id } => {
                 format!("{PROJECTS}/{project}/access/{id}")
@@ -68,77 +65,52 @@ impl Route<'_> {
     }
 }
 
-pub fn origin(raw: &str, development: bool) -> anyhow::Result<String> {
-    anyhow::ensure!(
-        raw.trim() == raw
-            && !raw.contains('\\')
-            && raw.split_once("://").is_some_and(|(_, rest)| rest
-                .split_once('/')
-                .is_none_or(|(_, path)| path.is_empty())),
-        "expected canonical origin"
-    );
-    let u = url::Url::parse(raw)?;
-    anyhow::ensure!(
-        u.username().is_empty()
-            && u.password().is_none()
-            && u.query().is_none()
-            && u.fragment().is_none()
-            && u.path() == "/",
-        "expected origin"
-    );
-    anyhow::ensure!(
-        u.scheme() == "https"
-            || (development && u.scheme() == "http" && crate::networks::development_http_host(&u)),
-        "HTTPS required"
-    );
-    Ok(u.origin().ascii_serialization())
+/// The server said no, with its public error code.
+#[derive(Debug, thiserror::Error)]
+#[error("the server refused: {status} {code}")]
+pub struct Refused {
+    pub status: u16,
+    pub code: String,
 }
-/// The most a page of holdings may weigh: 1000 addresses of a few hundred bytes each.
-const MAX_HOLDINGS_BODY: usize = 1 << 20;
 
-/// What the project's payment addresses hold of one asset, as its index counts it.
+/// The answer of a successful request, or [`Refused`].
+async fn accepted(response: reqwest::Response) -> anyhow::Result<reqwest::Response> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let code = bounded_json(response)
+        .await
+        .ok()
+        .and_then(|body| body["error"].as_str().map(str::to_owned))
+        .filter(|code| {
+            code.len() <= 64 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        })
+        .unwrap_or_default();
+    Err(Refused {
+        status: status.as_u16(),
+        code,
+    }
+    .into())
+}
+
+async fn send(request: reqwest::RequestBuilder) -> anyhow::Result<reqwest::Response> {
+    accepted(request.send().await.map_err(reqwest::Error::without_url)?).await
+}
+
+/// A place the project was paid on.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct HoldingTotal {
-    /// The chain (`eip155:1`).
+pub struct PaidAddress {
     pub chain: String,
-    /// The asset ID.
-    pub asset: String,
-    /// The combined balance, atomic units. The index's figure: the chain is the truth.
-    pub total: String,
-    /// How many addresses hold it.
-    pub addresses: String,
-    /// The highest block whose confirmed movements the figures include.
-    pub height: String,
+    pub index: u32,
 }
 
-/// One payment address holding an asset.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct HoldingAddress {
-    /// The address as the index reports it. The wallet derives its own from `index`.
-    pub address: String,
-    /// The derivation index of the payment address.
-    pub index: String,
-    /// The index's balance, atomic units. Never signed for: the chain is read again.
-    pub balance: String,
-    /// Whether the index could not account for all of the balance.
-    #[serde(default)]
-    pub approximate: bool,
-    /// Who paid it (lowercase), most recent first.
-    #[serde(default)]
-    pub payers: Vec<String>,
-}
-
-/// A page of [`HoldingAddress`]es.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct HoldingPage {
-    pub items: Vec<HoldingAddress>,
-    /// Where the next page starts, if there is one.
-    pub next: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct HoldingTotals {
-    assets: Vec<HoldingTotal>,
+#[derive(Clone, Debug, Deserialize)]
+pub struct AddressPage {
+    pub items: Vec<PaidAddress>,
+    /// Passing it later returns only what was added since.
+    pub next: String,
+    pub has_more: bool,
 }
 
 pub struct Api {
@@ -204,102 +176,40 @@ impl Api {
         }
         bounded_json(r.send().await?.error_for_status()?).await
     }
-    pub async fn verify_root(
-        &self,
-        project: &str,
-        local: &crate::watch_root::WatchRoot,
-    ) -> anyhow::Result<Value> {
-        let view = self
-            .call(reqwest::Method::GET, &Route::Project(project).path(), None)
-            .await?;
-        anyhow::ensure!(
-            view["watch_roots"][0]["path"] == local.path
-                && view["watch_roots"][0]["fingerprint"] == local.fingerprint()?,
-            "watch root mismatch"
-        );
-        Ok(view)
-    }
-    pub async fn paths(
-        &self,
-        project: &str,
-        scope: &str,
-        cursor: Option<&str>,
-    ) -> anyhow::Result<(String, String, bool)> {
-        anyhow::ensure!(matches!(scope, "all" | "confirmed"), "invalid scope");
-        anyhow::ensure!(valid_segment(project), "invalid project");
+    fn get(&self, route: Route<'_>) -> anyhow::Result<reqwest::RequestBuilder> {
         self.check_origin()?;
+        Ok(self
+            .http
+            .get(self.route(&route.path())?)
+            .bearer_auth(&*self.token))
+    }
+    /// The project as the server describes it. Verify it before using anything of it.
+    pub async fn project(&self, name: &str) -> anyhow::Result<ProjectView> {
+        anyhow::ensure!(valid_name(name), "invalid project");
+        let response = send(self.get(Route::Project(name))?).await?;
+        Ok(serde_json::from_value(bounded_json(response).await?)?)
+    }
+    /// One page of the places the project was paid on, after `cursor`.
+    pub async fn addresses(&self, name: &str, cursor: Option<&str>) -> anyhow::Result<AddressPage> {
+        anyhow::ensure!(valid_name(name), "invalid project");
         let mut request = self
-            .http
-            .get(self.route(&Route::ProjectPaths(project).path())?)
-            .bearer_auth(&*self.token)
-            .query(&[("scope", scope), ("limit", "200")]);
-        if let Some(c) = cursor {
-            request = request.query(&[("cursor", c)]);
-        }
-        let response = request.send().await?.error_for_status()?;
-        let next = response
-            .headers()
-            .get("payroof-next-cursor")
-            .ok_or_else(|| anyhow::anyhow!("missing cursor"))?
-            .to_str()?
-            .to_owned();
-        let more = response
-            .headers()
-            .get("payroof-has-more")
-            .and_then(|v| v.to_str().ok())
-            == Some("true");
-        let body = bounded_bytes(response, 128_000).await?;
-        Ok((String::from_utf8(body)?, next, more))
-    }
-    /// What the project's payment addresses hold, per asset. Needs the `holdings`
-    /// permission.
-    pub async fn holdings(&self, project: &str) -> anyhow::Result<Vec<HoldingTotal>> {
-        anyhow::ensure!(valid_segment(project), "invalid project");
-        self.check_origin()?;
-        let response = self
-            .http
-            .get(self.route(&Route::Holdings(project).path())?)
-            .bearer_auth(&*self.token)
-            .send()
-            .await
-            .map_err(reqwest::Error::without_url)?
-            .error_for_status()
-            .map_err(reqwest::Error::without_url)?;
-        let body = bounded_bytes(response, MAX_HOLDINGS_BODY).await?;
-        Ok(serde_json::from_slice::<HoldingTotals>(&body)?.assets)
-    }
-
-    /// One page (at most `limit`, 1 to 1000) of the payment addresses holding `asset`,
-    /// largest balance first. `cursor` is the previous page's `next`.
-    pub async fn holding_addresses(
-        &self,
-        project: &str,
-        asset: &str,
-        limit: u32,
-        cursor: Option<&str>,
-    ) -> anyhow::Result<HoldingPage> {
-        anyhow::ensure!(valid_segment(project), "invalid project");
-        anyhow::ensure!(
-            (1..=1000).contains(&limit) && asset.parse::<crate::ids::AssetId>().is_ok(),
-            "invalid page"
-        );
-        self.check_origin()?;
-        let mut request = self
-            .http
-            .get(self.route(&Route::HoldingAddresses { project, asset }.path())?)
-            .bearer_auth(&*self.token)
-            .query(&[("limit", limit.to_string())]);
+            .get(Route::Addresses(name))?
+            .query(&[("limit", ADDRESS_PAGE.to_string())]);
         if let Some(cursor) = cursor {
             request = request.query(&[("cursor", cursor)]);
         }
-        let response = request
-            .send()
-            .await
-            .map_err(reqwest::Error::without_url)?
-            .error_for_status()
-            .map_err(reqwest::Error::without_url)?;
-        let body = bounded_bytes(response, MAX_HOLDINGS_BODY).await?;
-        Ok(serde_json::from_slice(&body)?)
+        let page: AddressPage = serde_json::from_value(bounded_json(send(request).await?).await?)?;
+        anyhow::ensure!(
+            page.items.len() <= ADDRESS_PAGE
+                && (1..=1024).contains(&page.next.len())
+                && page
+                    .items
+                    .iter()
+                    .all(|i| i.index < crate::derivation::HARDENED)
+                && (!page.has_more || cursor != Some(page.next.as_str())),
+            "invalid address page"
+        );
+        Ok(page)
     }
     pub async fn approve(&self, id: &str, user_allowed: bool) -> anyhow::Result<()> {
         anyhow::ensure!(
@@ -356,18 +266,15 @@ impl Api {
         anyhow::ensure!(valid_segment(project), "invalid project");
         anyhow::ensure!(
             name.trim() == name
-                && (1..=64).contains(&name.chars().count())
+                && (1..=100).contains(&name.len())
                 && !name.chars().any(char::is_control),
             "invalid name"
         );
         anyhow::ensure!(
-            (1..=5).contains(&permissions.len())
-                && permissions.iter().enumerate().all(|(i, p)| {
-                    matches!(
-                        p.as_str(),
-                        "references" | "paths" | "webhooks" | "access" | "holdings"
-                    ) && !permissions[..i].contains(p)
-                }),
+            (1..=PERMISSIONS.len()).contains(&permissions.len())
+                && permissions.iter().enumerate().all(
+                    |(i, p)| PERMISSIONS.contains(&p.as_str()) && !permissions[..i].contains(p)
+                ),
             "invalid permissions"
         );
         let response = self
@@ -444,49 +351,40 @@ pub async fn proof(
         solution,
     })
 }
+/// A new project and its first credential.
+#[derive(Deserialize)]
+pub struct Registered {
+    pub id: String,
+    pub project: String,
+    pub token: Zeroizing<String>,
+}
+
+/// `POST /v1/projects` with an already built body (see `connect`).
 pub async fn register(
-    raw: &str,
-    project: &str,
-    mnemonic: &str,
-    passphrase: &str,
-    slot: u32,
-    development: bool,
-) -> anyhow::Result<Value> {
-    let origin = origin(raw, development)?;
-    let http = client()?;
-    let root = crate::derivation::watch(mnemonic, passphrase, slot)?;
-    let recovery_key = crate::payroof::recovery::public(mnemonic, passphrase, slot)?;
-    let altcha = proof(&http, &origin, "project").await?;
-    let request = json!({
-        "project": project,
-        "recovery_key": {"algorithm": "ed25519", "public_key": recovery_key},
-        "watch_roots": [root], "altcha": altcha
-    });
-    let response = http
-        .post(Route::Projects.url(&origin))
-        .json(&request)
-        .send()
-        .await?
-        .error_for_status()?;
-    bounded_json(response).await
+    http: &reqwest::Client,
+    origin: &str,
+    body: &Value,
+) -> anyhow::Result<Registered> {
+    let response = send(http.post(Route::Projects.url(origin)).json(body)).await?;
+    Ok(serde_json::from_value(bounded_json(response).await?)?)
 }
-/// Whether a request failed because the resource already exists (409): registering an
-/// account that already has a project on the API.
-pub fn is_conflict(error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<reqwest::Error>()
-        .and_then(reqwest::Error::status)
-        == Some(reqwest::StatusCode::CONFLICT)
+
+/// A credential of the project a recovery key owns.
+#[derive(Deserialize)]
+pub struct Recovered {
+    pub project: String,
+    pub token: Zeroizing<String>,
 }
+
 /// Recovers access to the account's project, found by its recovery key alone (a key
-/// owns one project). The result names the project.
+/// owns one project). `None` when the server knows no such key.
 pub async fn recover(
     raw: &str,
     mnemonic: &str,
     passphrase: &str,
     slot: u32,
     development: bool,
-) -> anyhow::Result<Value> {
+) -> anyhow::Result<Option<Recovered>> {
     let origin = origin(raw, development)?;
     let http = client()?;
     let recovery_key = crate::payroof::recovery::public(mnemonic, passphrase, slot)?;
@@ -495,15 +393,21 @@ pub async fn recover(
         "recovery_key": {"algorithm": "ed25519", "public_key": recovery_key},
         "altcha": altcha
     });
-    let response = http
-        .post(Route::Recovery.url(&origin))
-        .json(&request)
-        .send()
-        .await?
-        .error_for_status()?;
+    let response = match send(http.post(Route::Recovery.url(&origin)).json(&request)).await {
+        Ok(response) => response,
+        Err(error)
+            if error
+                .downcast_ref::<Refused>()
+                .is_some_and(|r| r.status == 404) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
     let c = bounded_json(response).await?;
     let id = c["id"]
         .as_str()
+        .filter(|id| valid_segment(id))
         .ok_or_else(|| anyhow::anyhow!("missing recovery id"))?;
     let challenge = c["challenge"]
         .as_str()
@@ -519,14 +423,12 @@ pub async fn recover(
         },
         development,
     )?;
-    bounded_json(
+    let response = send(
         http.put(Route::RecoveryAttempt(id).url(&origin))
-            .json(&json!({"signature":signature,"name":"Recovered wallet"}))
-            .send()
-            .await?
-            .error_for_status()?,
+            .json(&json!({"signature":signature,"name":"Recovered wallet"})),
     )
-    .await
+    .await?;
+    Ok(Some(serde_json::from_value(bounded_json(response).await?)?))
 }
 
 #[cfg(test)]
@@ -622,10 +524,10 @@ mod credential_routes {
                 socket.read_exact(&mut body).unwrap();
                 assert_eq!(
                     serde_json::from_slice::<Value>(&body).unwrap(),
-                    json!({"name":"Cashier","permissions":["references","paths"]})
+                    json!({"name":"Cashier","permissions":["references","addresses"]})
                 );
                 let token = if step == 0 { "prf_new" } else { "bad_new" };
-                let body = json!({"id":"acc_new","name":"Cashier","permissions":["references","paths"],"created_at":"2026-10-09T00:00:00Z","token":token}).to_string();
+                let body = json!({"id":"acc_new","name":"Cashier","permissions":["references","addresses"],"created_at":"2026-10-09T00:00:00Z","token":token}).to_string();
                 write!(socket, "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
             }
         });
@@ -636,17 +538,22 @@ mod credential_routes {
             true,
         )
         .unwrap();
-        let perms = vec!["references".to_string(), "paths".to_string()];
+        let perms = vec!["references".to_string(), "addresses".to_string()];
         let grant = api.create_grant("store", "Cashier", &perms).await.unwrap();
         assert_eq!(grant["id"], "acc_new");
         assert_eq!(grant["token"], "prf_new");
         assert!(api.create_grant("store", "Cashier", &perms).await.is_err());
         let one = |p: &str| vec![p.to_string()];
         assert!(api.create_grant("../x", "Cashier", &perms).await.is_err());
-        for name in ["", " pad ", "bad\nname", &"x".repeat(65)] {
+        for name in ["", " pad ", "bad\nname", &"x".repeat(101)] {
             assert!(api.create_grant("store", name, &perms).await.is_err());
         }
-        for p in [vec![], vec!["paths".into(), "paths".into()], one("root")] {
+        for p in [
+            vec![],
+            vec!["addresses".into(), "addresses".into()],
+            one("paths"),
+            one("holdings"),
+        ] {
             assert!(api.create_grant("store", "Cashier", &p).await.is_err());
         }
         server.join().unwrap();
@@ -743,9 +650,9 @@ mod credential_routes {
                 write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response).unwrap();
             }
         });
-        let result = recover(&origin, WORDS, "", 0, true).await.unwrap();
-        assert_eq!(result["token"], "fixture-token");
-        assert_eq!(result["project"], "manual");
+        let result = recover(&origin, WORDS, "", 0, true).await.unwrap().unwrap();
+        assert_eq!(*result.token, "fixture-token");
+        assert_eq!(result.project, "manual");
         server.join().unwrap();
     }
 
@@ -798,7 +705,7 @@ mod credential_routes {
         assert_eq!(Route::Altcha.path(), "/v1/altcha");
         assert_eq!(Route::Projects.path(), "/v1/projects");
         assert_eq!(Route::Project("p").path(), "/v1/projects/p");
-        assert_eq!(Route::ProjectPaths("p").path(), "/v1/projects/p/paths");
+        assert_eq!(Route::Addresses("p").path(), "/v1/projects/p/addresses");
         assert_eq!(Route::ProjectAccess("p").path(), "/v1/projects/p/access");
         assert_eq!(
             Route::AccessGrant {
@@ -807,15 +714,6 @@ mod credential_routes {
             }
             .path(),
             "/v1/projects/p/access/acc_1"
-        );
-        assert_eq!(Route::Holdings("p").path(), "/v1/projects/p/holdings");
-        assert_eq!(
-            Route::HoldingAddresses {
-                project: "p",
-                asset: "eip155:1/erc20:0xabc"
-            }
-            .path(),
-            "/v1/projects/p/holdings/eip155:1%2Ferc20:0xabc/addresses"
         );
         assert_eq!(Route::Pairing("pair_x").path(), "/v1/pairings/pair_x");
         assert_eq!(Route::Recovery.path(), "/v1/recovery");
@@ -844,10 +742,8 @@ mod credential_routes {
         ] {
             assert!(api.route(path).is_err(), "accepted credential route {path}");
         }
-        let route = api
-            .route("/v1/projects/main/paths?scope=confirmed")
-            .unwrap();
+        let route = api.route("/v1/projects/main/addresses?limit=1").unwrap();
         assert_eq!(route.origin().ascii_serialization(), origin);
-        assert_eq!(route.path(), "/v1/projects/main/paths");
+        assert_eq!(route.path(), "/v1/projects/main/addresses");
     }
 }

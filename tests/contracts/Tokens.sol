@@ -189,3 +189,70 @@ contract TetherToken {
         emit Transfer(from, to, value);
     }
 }
+
+/// Charges 1% of every transfer, which the recipient does not get.
+contract FeeToken {
+    string public name;
+    string public symbol;
+    uint8 public immutable decimals;
+    uint256 public totalSupply;
+    mapping(address => uint256) public balanceOf;
+
+    event Transfer(address indexed from, address indexed to, uint256 value);
+
+    constructor(string memory name_, string memory symbol_, uint8 decimals_, uint256 supply) {
+        name = name_;
+        symbol = symbol_;
+        decimals = decimals_;
+        totalSupply = supply;
+        balanceOf[msg.sender] = supply;
+    }
+
+    function transfer(address to, uint256 value) external returns (bool) {
+        require(balanceOf[msg.sender] >= value, "balance");
+        uint256 charge = value / 100;
+        balanceOf[msg.sender] -= value;
+        balanceOf[to] += value - charge;
+        totalSupply -= charge;
+        emit Transfer(msg.sender, to, value - charge);
+        return true;
+    }
+}
+
+/// An issuer's token that can refuse transfers from or to an address. Anyone may block: a test token.
+contract BlockToken {
+    string public name;
+    string public symbol;
+    uint8 public immutable decimals;
+    uint256 public totalSupply;
+    mapping(address => uint256) public balanceOf;
+    mapping(address => bool) public blockedFrom;
+    mapping(address => bool) public blockedTo;
+
+    event Transfer(address indexed from, address indexed to, uint256 value);
+
+    constructor(string memory name_, string memory symbol_, uint8 decimals_, uint256 supply) {
+        name = name_;
+        symbol = symbol_;
+        decimals = decimals_;
+        totalSupply = supply;
+        balanceOf[msg.sender] = supply;
+    }
+
+    function blockFrom(address account) external {
+        blockedFrom[account] = true;
+    }
+
+    function blockTo(address account) external {
+        blockedTo[account] = true;
+    }
+
+    function transfer(address to, uint256 value) external returns (bool) {
+        require(!blockedFrom[msg.sender] && !blockedTo[to], "blocked");
+        require(balanceOf[msg.sender] >= value, "balance");
+        balanceOf[msg.sender] -= value;
+        balanceOf[to] += value;
+        emit Transfer(msg.sender, to, value);
+        return true;
+    }
+}

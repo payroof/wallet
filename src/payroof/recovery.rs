@@ -1,28 +1,13 @@
 //! Derives an independent Recovery Key from mnemonic and Project slot.
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer, SigningKey};
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha512;
 use zeroize::Zeroizing;
-/// The BIP-85 application path of the recovery key, `m/83696968'/128169'/32'/{slot}'`:
-/// application 128169 derives 32 bytes of entropy, and the account's slot numbers the key.
-const BIP85_ROOT: &str = "m/83696968'/128169'/32'";
-/// The HMAC key BIP-85 prescribes for turning the derived private key into entropy.
-const BIP85_HMAC_KEY: &[u8] = b"bip-entropy-from-k";
 /// The first line of every recovery message. It names the protocol, so a signature made
 /// for recovery can never be replayed as anything else, and carries the format's version.
 const SIGNATURE_DOMAIN: &str = "payroof-recovery-v2";
 
 fn signing_key(mnemonic: &str, passphrase: &str, slot: u32) -> anyhow::Result<SigningKey> {
-    anyhow::ensure!(slot < crate::derivation::HARDENED, "slot exhausted");
-    let key =
-        crate::derivation::private_key(mnemonic, passphrase, &format!("{BIP85_ROOT}/{slot}'"))?;
-    let mut mac = Hmac::<Sha512>::new_from_slice(BIP85_HMAC_KEY)
-        .map_err(|_| anyhow::anyhow!("invalid recovery key material"))?;
-    mac.update(&*key);
-    let entropy = Zeroizing::new(<[u8; 64]>::from(mac.finalize().into_bytes()));
-    let mut seed = Zeroizing::new([0u8; 32]);
-    seed.copy_from_slice(&entropy[..32]);
+    let seed: Zeroizing<[u8; 32]> = crate::derivation::bip85_entropy(mnemonic, passphrase, slot)?;
     Ok(SigningKey::from_bytes(&seed))
 }
 pub fn public(mnemonic: &str, passphrase: &str, slot: u32) -> anyhow::Result<String> {

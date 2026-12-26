@@ -336,6 +336,9 @@ struct SendSourceRow: View {
               tone: row.risk == .blocked ? .danger : .warning,
               icon: row.risk == .blocked ? "xmark.octagon" : "exclamationmark.triangle")
           }
+          if row.payerChecked == false {
+            WalletBadge(title: "NOT CHECKED", tone: .neutral, icon: "questionmark.circle")
+          }
         }
         Text("\(WalletText.addressName(row.path)) · \(WalletText.short(row.address))")
           .font(.caption).foregroundStyle(WalletTheme.muted).lineLimit(1)

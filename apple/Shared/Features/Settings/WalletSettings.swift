@@ -8,7 +8,7 @@ struct SettingsPage: View {
   var body: some View {
     // The page's name is the header's title, so the page itself has no heading. An
     // unconnected account's Project page is one empty state, centred in the screen.
-    WalletPage("", subtitle: "", fillsHeight: panel == .project && !model.connected) {
+    WalletPage("", subtitle: "", fillsHeight: panel == .project && model.project == nil) {
       switch panel {
       case .root: EmptyView()
       case .security: SecuritySettings()
@@ -96,8 +96,9 @@ struct SettingsPage: View {
             )
             panelRow(
               .project,
-              status: model.connection.map { "\($0.project) · \(ProjectSettings.host($0))" }
-                ?? "Not connected")
+              status: model.project.map {
+                $0.connected ? "\($0.name) · \($0.host)" : "\($0.name) · not connected"
+              } ?? "Not connected")
           }
         }
         WalletAction(title: "Lock", icon: "lock", role: .secondary) { model.lock() }

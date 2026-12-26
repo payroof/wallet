@@ -1,15 +1,33 @@
 import Foundation
 
-/// One asset's balance across an account's addresses, from cached per-address reads.
+/// What a project's payment addresses hold of one asset.
+struct PaymentHolding {
+  let project: String
+  /// Deposit contracts are collected; regular payment addresses are sent from.
+  let collect: Bool
+  let total: ProjectTotal
+}
+
+/// One asset's balance across an account's addresses and its project's, from cached
+/// reads.
 struct AssetHolding: Identifiable {
   let asset: WalletAsset
-  /// Exact atomic sum of the checked addresses.
+  /// Exact atomic sum of the checked addresses and the payment addresses.
   let total: String
   /// Checked addresses, in account order, including zero balances.
   let addresses: [(path: String, balance: CachedBalance)]
+  var payments: PaymentHolding? = nil
   var id: AssetID { asset.id }
   var isZero: Bool { !total.contains { $0 != "0" } }
-  var checked: Date? { addresses.map(\.balance.date).min() }
+  /// The age of the oldest part.
+  var checked: Date? {
+    (addresses.map(\.balance.date) + [payments?.total.checked].compactMap { $0 }).min()
+  }
+  /// What a send can draw on: deposit contracts are not among its sources.
+  var spendable: String {
+    guard let payments, payments.collect else { return total }
+    return addresses.reduce("0") { AtomicText.add($0, $1.balance.atomic) ?? $0 }
+  }
 }
 
 /// Holdings that share a symbol (e.g. USDC on several networks), summed exactly at
@@ -95,7 +113,8 @@ enum WalletPortfolio {
         usd: prices[holding.asset.id].flatMap {
           ExactAmount.usd(holding.total, decimals: holding.asset.decimals, price: $0.usd)
         },
-        addresses: holding.addresses.filter { $0.balance.atomic.contains { $0 != "0" } }.count)
+        addresses: holding.addresses.filter { $0.balance.atomic.contains { $0 != "0" } }.count
+          + Int(holding.payments?.total.addresses ?? 0))
     }
     return rows.enumerated().sorted {
       let (a, b) = ($0.element.usd ?? -1, $1.element.usd ?? -1)
@@ -135,15 +154,24 @@ enum WalletPortfolio {
   }
   static func holdings(_ state: WalletSnapshot, account: ProjectCard?) -> [AssetHolding] {
     guard let account else { return [] }
-    // The account's own addresses, and its payment addresses as the index counts them.
-    let paths = account.orderedPaths + [account.paymentRoot]
+    let paths = account.orderedPaths
+    let project = state.project(slot: account.slot)
+    let totals = project.flatMap { state.projectTotals[$0.id] } ?? []
     return state.usableAssets.compactMap { asset in
       let checked = paths.compactMap { path in
         state.cachedBalance(path: path, asset: asset.id).map { (path: path, balance: $0) }
       }
-      guard !checked.isEmpty else { return nil }
-      let total = checked.reduce("0") { AtomicText.add($0, $1.balance.atomic) ?? $0 }
-      return AssetHolding(asset: asset, total: total, addresses: checked)
+      // A payment total nothing was ever read for is unknown, not zero.
+      let payments = project.flatMap { project in
+        totals.first { $0.asset == asset.id.rawValue && $0.checkedAt != nil }.map {
+          PaymentHolding(project: project.id, collect: project.mode == .create2, total: $0)
+        }
+      }
+      guard !checked.isEmpty || payments != nil else { return nil }
+      let total = checked.reduce(payments?.total.total ?? "0") {
+        AtomicText.add($0, $1.balance.atomic) ?? $0
+      }
+      return AssetHolding(asset: asset, total: total, addresses: checked, payments: payments)
     }
   }
   /// Nonzero holdings grouped by symbol, in configuration order.

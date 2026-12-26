@@ -2,12 +2,12 @@ import SwiftUI
 
 /// What a credential may do on a project, with its short label and icon.
 enum APIPermission: String, CaseIterable {
-  case references, paths, webhooks, access
+  case references, addresses, webhooks, access
   var title: String { rawValue.capitalized }
   var icon: String {
     switch self {
     case .references: "doc.text"
-    case .paths: "point.3.connected.trianglepath.dotted"
+    case .addresses: "point.3.connected.trianglepath.dotted"
     case .webhooks: "bolt"
     case .access: "key"
     }
@@ -20,19 +20,19 @@ enum APIPermission: String, CaseIterable {
 /// in this sheet only, and is dropped when the sheet closes or the wallet locks.
 struct NewTokenSheet: View {
   @Environment(WalletModel.self) private var model
-  let connection: PathConnection
+  let project: ProjectSummary
   let close: () -> Void
   @State private var name = ""
-  @State private var permissions: Set<APIPermission> = [.references, .paths]
+  @State private var permissions: Set<APIPermission> = [.references, .addresses]
   @State private var token = ""
-  private var running: Bool { model.isRunning(.connection(connection.id)) }
+  private var running: Bool { model.isRunning(.connection(project.id)) }
   private var valid: Bool {
     !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !permissions.isEmpty
-      && model.canRun(.connection(connection.id))
+      && model.canRun(.connection(project.id))
   }
   var body: some View {
     WalletSheet(
-      token.isEmpty ? "New token" : "Token created", subtitle: connection.project,
+      token.isEmpty ? "New token" : "Token created", subtitle: project.name,
       icon: "key", closeDisabled: running,
       status: model.feedback?.status ?? .idle, dismissStatus: { model.feedback = nil },
       close: finish
@@ -120,7 +120,7 @@ struct NewTokenSheet: View {
   private func create() {
     guard valid else { return }
     let chosen = APIPermission.allCases.filter(permissions.contains).map(\.rawValue)
-    model.run(.createGrant(connection.origin, connection.project, name, chosen)) {
+    model.run(.createGrant(project.id, name, chosen)) {
       token = model.issuedToken
       model.issuedToken = ""
     }

@@ -3,6 +3,57 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog, and the project follows Semantic Versioning.
 
+## [0.5.0] - 2026-12-26
+
+For Payroof 0.7.0. Keys, vault and accounts of 0.4.1 are kept. API connections of 0.4.1 are
+not: connect again (an account that already had a project recovers it, or uses a new account).
+
+### Added
+
+- A documentation site, <https://payroof.github.io/wallet/>, with a guide for getting started.
+- **Two kinds of projects.** `bip32` projects pay into addresses the account can send from;
+  `create2` projects pay into deposit contracts that are collected into the account's first
+  address (`m/44'/60'/{account}'/0/0`). The wallet derives the namespace and merchant from the
+  recovery words and computes every address itself.
+- **Verified project view.** Watch root or namespace, merchant, factory, fee terms and the
+  address count are checked against the recovery words before anything is stored. A wrong
+  value blocks the project with a reason. A new fee rate waits for the owner to acknowledge it.
+- **Old addresses are never handed out again.** An account that ever had a project can only
+  recover it; a new project starts on an unused account, after a look at the chain.
+- **`payments.json`**: the paid addresses, cached balances and terms of each project, read
+  page by page, with **export and import** so that money can be found and collected without
+  any Payroof server.
+- **Full check** of every address up to the project's next index (or a higher limit), in
+  resumable portions. It also finds payments to addresses the server deleted, and native
+  coin sent from inside contracts, which the server's scanner does not see.
+- **Collect** from deposit contracts: batched factory sweeps with a preview of what arrives,
+  the fee, the gas and what is left out and why; simulated before it is signed, journaled and
+  resumable like a send.
+- **Payer screening** of paid addresses from ERC-20 transfer logs and, with a provider key,
+  from indexers. An address whose payers are not all known is marked "payer not checked".
+- Invite codes, `registration_closed`, and server errors with their codes.
+- FFI: `connect_project`, `payment_projects`, `project_refresh`, `project_sync`,
+  `acknowledge_fees`, `project_balances`, `check_start`, `check_step`, `payers_step`,
+  `export_project`, `import_project`, `sweep_preview`, `payments_load`, `payments_json`,
+  `adopt_legacy_settings`, `next_unused_account`.
+- Anvil tests of collecting (`tests/anvil_sweep.rs`).
+
+### Changed
+
+- The API client speaks the Payroof 0.7.0 contract: `addresses` instead of `paths` and the
+  holdings index, four permissions (`references`, `addresses`, `webhooks`, `access`).
+- A project is identified by the server origin and its id: `pairing_*`, `create_grant`,
+  `create_store*`, `revoke_grant`, `connection_status` and `disconnect` take `(origin, id)`.
+- A send of an account with a project draws on its own and its known paid addresses.
+- Refreshed the default public RPC endpoints of the built-in networks.
+- A store's key has `references` and `webhooks` only: it sits in a shared Google Sheet and
+  Stor never reads the address list.
+
+### Removed
+
+- The holdings index (`Api::holdings`, `payroof::holdings`, FFI `holdings`), the path feed
+  (`path_source`, FFI `sync`) and FFI `connect`.
+
 ## [0.4.1] - 2026-12-22
 
 ### Fixed

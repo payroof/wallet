@@ -14,6 +14,8 @@ struct WalletSnapshot: Sendable {
   var plan: SendPlan?
   /// Sending everything left payment addresses unread: send again for the rest.
   var planMore = false
+  /// Addresses the plan draws on whose payers are not all known.
+  var planPayerUnchecked = 0
   var planEndpoint: String?
   var planAsset: WalletAsset?
   var access: AccessReview?
@@ -21,6 +23,13 @@ struct WalletSnapshot: Sendable {
   var accessProject = ""
   var grants: [AccessGrant] = []
   var grantsConnection = ""
+  /// Every project this wallet has data of, connected or not.
+  var paymentProjects: [ProjectSummary] = []
+  /// What each project's payment addresses hold, per asset, by project ID.
+  var projectTotals: [String: [ProjectTotal]] = [:]
+  /// The collection under review (its plan is `plan`), or why it can't be made.
+  var sweep: SweepReview?
+  var sweepRefusal: SweepRefusal?
   /// Connections whose stored credential the API no longer accepts. Kept in
   /// memory only: the next failed call after a restart detects it again.
   var revokedConnections: Set<String> = []
@@ -59,6 +68,8 @@ struct WalletSnapshot: Sendable {
   var assets: [WalletAsset] { settings.assets }
   func network(_ chain: ChainID) -> WalletNetwork? { settings.networks.first { $0.id == chain } }
   func networkName(_ chain: ChainID) -> String { network(chain)?.name ?? chain.rawValue }
+  /// The name of a network the core reports by its ID's text.
+  func networkName(raw chain: String) -> String { ChainID(chain).map(networkName) ?? chain }
   /// The color and logo of a network, neutral when it isn't configured.
   func networkArt(_ chain: ChainID) -> WalletArt {
     network(chain)?.art ?? .neutral
@@ -123,4 +134,10 @@ struct WalletSnapshot: Sendable {
     }
     return transfer.amount + " atomic units"
   }
+}
+
+extension WalletSnapshot {
+  /// The project of the account at `slot`. An account only ever has one.
+  func project(slot: UInt32) -> ProjectSummary? { paymentProjects.first { $0.slot == slot } }
+  func project(id: String) -> ProjectSummary? { paymentProjects.first { $0.id == id } }
 }

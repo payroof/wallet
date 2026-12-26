@@ -12,7 +12,7 @@ struct RefreshStep: Equatable, Sendable {
       case .connecting: "Connecting to"
       case .balances: "Balance via"
       case .activity: "Activity via"
-      case .addresses: "New addresses via"
+      case .addresses: "Payments via"
       case .transfers: "Transfer status via"
       case .prices: "Prices from"
       }
@@ -68,8 +68,8 @@ struct RefreshReporter: Sendable {
 
 /// The steps of a refresh run, decided before any network is read.
 struct RefreshPlan: Sendable {
-  /// API connections (`origin#project`) whose new addresses are fetched first.
-  var connections: [String] = []
+  /// Projects (`origin#project ID`) whose paid addresses are read first.
+  var projects: [String] = []
   /// Networks in the user's order, and the assets read on each.
   var chains: [ChainID] = []
   var assets: [ChainID: [AssetID]] = [:]
@@ -78,5 +78,5 @@ struct RefreshPlan: Sendable {
   /// Sent transfers waiting for a receipt on those networks.
   var transfers = false
   var prices = false
-  var steps: Int { (transfers ? 1 : 0) + connections.count + chains.count + (prices ? 1 : 0) }
+  var steps: Int { (transfers ? 1 : 0) + projects.count + chains.count + (prices ? 1 : 0) }
 }

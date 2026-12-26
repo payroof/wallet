@@ -37,6 +37,8 @@ const SIGNATURE_LIFETIME: u64 = 15 * 60;
 const MAX_STEPS: usize = 4_000;
 /// The largest gas limit a step may carry.
 const MAX_GAS: u32 = 3_000_000;
+/// The most addresses one sweep step may name.
+const MAX_SWEEP_ADDRESSES: usize = 64;
 /// The journal's format.
 const VERSION: u32 = 1;
 
@@ -125,7 +127,7 @@ pub struct Progress {
 fn is_transfer(kind: Kind) -> bool {
     matches!(
         kind,
-        Kind::Transfer | Kind::Authorization | Kind::TransferFrom
+        Kind::Transfer | Kind::Authorization | Kind::TransferFrom | Kind::Sweep
     )
 }
 
@@ -163,12 +165,20 @@ fn check(plan: &Plan) -> anyhow::Result<()> {
                 .iter()
                 .all(|a| abi::normalize_address(a).is_ok_and(|n| n == **a))
                 && step.after.iter().all(|d| *d < index)
-                && step.gas_limit <= BigUint::from(MAX_GAS)
+                && step.gas_limit <= BigUint::from(max_gas(step.kind))
                 && step.maximum_fee == &step.gas_limit * &plan.max_fee_per_gas,
             "invalid step"
         );
+        anyhow::ensure!(
+            (step.kind == Kind::Sweep) == step.sweep.is_some(),
+            "invalid step"
+        );
         if is_transfer(step.kind) {
-            anyhow::ensure!(step.to == plan.recipient, "step does not pay the recipient");
+            if step.kind == Kind::Sweep {
+                check_sweep(plan, step)?;
+            } else {
+                anyhow::ensure!(step.to == plan.recipient, "step does not pay the recipient");
+            }
             moved += &step.amount;
         }
         if step.kind == Kind::TopUp {
@@ -186,6 +196,56 @@ fn check(plan: &Plan) -> anyhow::Result<()> {
     }
     anyhow::ensure!(moved == plan.amount, "steps do not add up to the amount");
     Ok(())
+}
+
+fn max_gas(kind: Kind) -> u32 {
+    if kind == Kind::Sweep {
+        crate::payments::sweep::MAX_SWEEP_GAS
+    } else {
+        MAX_GAS
+    }
+}
+
+/// A sweep pays the merchant named in its terms, who signs it, through a factory the
+/// wallet knows.
+fn check_sweep(plan: &Plan, step: &Step) -> anyhow::Result<()> {
+    let sweep = step.sweep.as_ref().context("not a sweep")?;
+    let asset: AssetId = plan.asset.parse()?;
+    crate::payments::parse_word(&sweep.namespace)?;
+    crate::create2::Terms {
+        merchant: plan.recipient.clone(),
+        fee_recipient: sweep.fee_recipient.clone(),
+        fee_bps: sweep.fee_bps,
+    }
+    .validate()?;
+    anyhow::ensure!(
+        step.to == crate::create2::DEPLOYED_FACTORY
+            && step.payer == plan.recipient
+            && step.owner == plan.recipient
+            && sweep.asset == asset.contract().unwrap_or(abi::ZERO_ADDRESS)
+            && (1..=MAX_SWEEP_ADDRESSES).contains(&sweep.indexes.len())
+            && sweep
+                .indexes
+                .iter()
+                .all(|i| *i < crate::derivation::HARDENED),
+        "invalid sweep"
+    );
+    Ok(())
+}
+
+/// The calldata of a sweep step.
+fn sweep_data(merchant: &str, step: &Step) -> anyhow::Result<Vec<u8>> {
+    let sweep = step.sweep.as_ref().context("not a sweep")?;
+    crate::create2::sweep_call(
+        &crate::create2::Terms {
+            merchant: merchant.to_string(),
+            fee_recipient: sweep.fee_recipient.clone(),
+            fee_bps: sweep.fee_bps,
+        },
+        &crate::payments::parse_word(&sweep.namespace)?,
+        &sweep.asset,
+        &sweep.indexes,
+    )
 }
 
 /// A plan being carried out.
@@ -209,7 +269,7 @@ impl Run {
     pub(crate) fn new(
         plan: Plan,
         priority: BigUint,
-        capability: Capability,
+        capability: Option<Capability>,
         endpoint: &str,
         development: bool,
         batch: u32,
@@ -225,7 +285,7 @@ impl Run {
             priority,
             created: unix_now()?,
             batch: usize::try_from(batch)?.max(1),
-            capability: Some(capability),
+            capability,
             rebroadcast: false,
         })
     }
@@ -546,6 +606,11 @@ impl Run {
                     State::Failed("the chain's simulation says it would fail".into());
                 continue;
             }
+            if step.kind == Kind::Sweep && !self.still_pays(http, call, &step).await? {
+                self.states[index] =
+                    State::Failed("the merchant would now receive less than you reviewed".into());
+                continue;
+            }
             let balance = held[slot].as_ref().map(parse_quantity).transpose()?;
             if balance.is_none_or(|b| b < &*spent + &need) {
                 self.states[index] = State::Failed("not enough coin for the fee".into());
@@ -585,6 +650,28 @@ impl Run {
             signed_now.push(index);
         }
         Ok(signed_now)
+    }
+
+    /// Whether a sweep, within its gas limit, still pays the merchant at least what was
+    /// reviewed.
+    async fn still_pays(
+        &self,
+        http: &reqwest::Client,
+        call: &Call,
+        step: &Step,
+    ) -> anyhow::Result<bool> {
+        let count = step.sweep.as_ref().map_or(0, |s| s.indexes.len());
+        let params = json!([{"from": step.payer, "to": call.to, "data": hex_data(&call.data),
+                             "gas": hex_quantity(&step.gas_limit)}, "latest"]);
+        match rpc(http, &self.endpoint, "eth_call", params).await {
+            Ok(value) => {
+                let (_, received) =
+                    crate::create2::decode_sweep(&abi::result_bytes(&value)?, count)?;
+                Ok(received >= step.amount)
+            }
+            Err(error) if error.is::<Rejected>() => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// Sends a signed step's transaction. A node that refuses it, and does not know it
@@ -742,6 +829,11 @@ impl Run {
                     )?,
                 }
             }
+            Kind::Sweep => Call {
+                to: step.to.clone(),
+                value: BigUint::default(),
+                data: sweep_data(&recipient, step)?,
+            },
             Kind::TransferFrom => Call {
                 to: token()?,
                 value: BigUint::default(),

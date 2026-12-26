@@ -6,8 +6,8 @@ keywords = ["wallet", "ethereum", "evm", "bip39", "send"]
 categories = ["cryptography::cryptocurrencies"]
 readme = "README.md"
 # The published crate holds only what it builds from (no apps, CI, tests or Docker).
-include = ["src/**", "build.rs", "assets/defaults.json", "assets/providers.json", "assets/screening.json", "assets/icons/**", "examples/**", "README.md", "CHANGELOG.md", "LICENSE-*"]
-version = "0.4.1"
+include = ["/src/**", "/build.rs", "/assets/defaults.json", "/assets/providers.json", "/assets/screening.json", "/assets/deposit.creation.hex", "/assets/icons/**", "/examples/**", "/README.md", "/CHANGELOG.md", "/LICENSE-*"]
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -40,6 +40,10 @@ required-features = ["payroof"]
 
 [[test]]
 name = "anvil_send"
+required-features = ["ffi", "local-development"]
+
+[[test]]
+name = "anvil_sweep"
 required-features = ["ffi", "local-development"]
 
 [dependencies]

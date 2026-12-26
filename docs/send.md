@@ -1,3 +1,8 @@
+---
+title: Sending and screening
+description: How a send is planned across many addresses, who pays the fees, what is held back and how it resumes.
+---
+
 # Sending, and screening
 
 There is one way to move money out of an account: **Send**. Pick an asset, an amount (or
@@ -48,20 +53,35 @@ in; the plan and the reason for everything left out come out.
 
 `send::source::Feed` hands out candidate payment addresses in bounded pages.
 
-* **The holdings index** (Payroof 0.6.0, permission `holdings`). `GET …/holdings` gives one
-  total per asset (the Home balance), and `GET …/holdings/{asset}/addresses` lists the
-  addresses holding it, largest first, in keyset pages with the payers. A send reads pages
-  only until the amount is covered (all of them, for Max, up to the cap). The index is only
-  an index: the wallet derives each address itself from the index number (a row that does
-  not match is dropped), reads its balance from the chain, and screens it. What is planned
-  and signed is what the chain says now.
-* **A derived range** (no Payroof, or a server without the index). Addresses are derived from
-  the account's public watch key in index order and read in JSON-RPC batches until a gap of
-  `gap_limit` (500) empty ones. Funds beyond a gap are not found: connect a project to find
-  them.
+* **A `bip32` project** (`payments::feed::KnownFeed`): the addresses known to be paid, from
+  the server's address list and from checks, largest cached balance first. Each balance is
+  read from the chain again. Run a sync or a full check to learn of more.
+* **No project** (`send::source::DerivedRange`): addresses derived from the account's public
+  watch key in index order, read in JSON-RPC batches until a gap of `gap_limit` (500) empty
+  ones. Funds beyond a gap are not found.
+* **A `create2` project** has no keys for its deposit addresses, so a send never draws on
+  them: they are collected.
 
-Either way memory is bounded by `max_sources`, never by how many addresses exist, and the
-wallet stores no addresses: only how far a project's feed was read.
+Either way memory is bounded by `max_sources`.
+
+## Collecting from deposit contracts
+
+`sweep_preview` plans the factory calls that move one asset from a project's deposit
+contracts to the merchant (`m/44'/60'/{account}'/0/0`), who pays the gas. It works without
+Payroof: the addresses come from `payments.json`.
+
+* Addresses of the same terms are collected together, in batches bounded by gas and count.
+* The preview names the recipient, the fee recipient and rate, the balance, the fee, the
+  calculated net, what the merchant really receives (from a simulation), the maximum gas cost
+  and every address left out with its reason: excluded by the owner, flagged, frozen, would
+  fail, or only a deferred fee left. Where calculated and received differ (a token that
+  charges for transfers, addresses that fail) it says why.
+* The factory must be the one the wallet derives addresses with, with the expected deposit
+  code hash. The chain simulates each batch before the preview and again before signing; a
+  batch that would now pay less than reviewed, or need more gas, is not signed.
+* `send_confirm` and `send_round` carry the preview out, journaled and resumable like a send.
+  A transaction can succeed while one address inside it fails; a check of the balances shows
+  what is left.
 
 ## Resuming
 
@@ -88,8 +108,7 @@ are data in [`assets/screening.json`](../assets/screening.json); add chains or i
 | Chainalysis sanctions oracle `isSanctioned(address)` | OFAC-listed addresses the oracle knows, on chains where it is deployed | Illicit funds that are not sanctioned, chains without the oracle |
 | Your deny / allow list | Whatever you put in it (plain address lists can be imported, with notes) | Anything you did not add |
 
-Checked for **both** the payers (the holdings index reports them, see
-[api-client.md](api-client.md#holdings)) and the address holding the money. A frozen address
+Checked for **both** the payers and the address holding the money. A frozen address
 cannot be sent from: the issuer's contract would revert, so it is blocked and cannot be
 overridden.
 
@@ -104,6 +123,12 @@ as a note and never as clean-by-default: verify the contract addresses in
 `assets/screening.json` against the issuer's and Chainalysis's own documentation. The allow
 list lets a *flag* through; it never overrides a hard on-chain hit.
 
+Payers of a project's addresses are found by `payers_step`: ERC-20 `Transfer` logs (an
+indexer when there is a provider key, else `eth_getLogs` in adaptive ranges), native coin
+only through Etherscan or Alchemy. Payers count as known only when the transfers found add up
+to at least the balance; otherwise the address shows **payer not checked**, is never shown as
+clean on that account, and is counted in the review.
+
 ## Settings are data
 
 `send::Settings` is one JSON document (limits, minimums, gas payers) edited with
@@ -112,16 +137,19 @@ both in `send.json`. Hosts never interpret either.
 
 ## Tests on a real chain
 
-`tests/anvil_send.rs` runs against a real Anvil node. Each test starts its own Anvil and
-compiles the test tokens (`tests/contracts/Tokens.sol`) with `solc`:
+`tests/anvil_send.rs` and `tests/anvil_sweep.rs` run against a real Anvil node. Each test
+starts its own Anvil and compiles the test tokens (`tests/contracts/Tokens.sol`) with `solc`:
 
 ```sh
 tests/anvil-send.sh            # needs Foundry's anvil and solc; fails, not skips, without them
 tests/anvil-send.sh a_permit   # one test
 ```
 
-They cover a Max send of a token spread over 50 payment addresses with no gas (automatic
-top-ups), a partial send that draws on the fewest sources, a source excluded, a source held
-back by screening and overridden, signature and no-return tokens, native coin, an interrupted
-run resumed in a new session without a second payment, and the holdings index served by a
-fake Payroof (rows the chain contradicts, a flagged payer, addresses far beyond any gap).
+The send tests cover a Max send of a token spread over 50 payment addresses with no gas, a
+partial send that draws on the fewest sources, a source excluded, one held back by screening
+and overridden, signature and no-return tokens, native coin and an interrupted run resumed in
+a new session without a second payment. The collecting tests, with no server, cover coin,
+standard and USDT-like tokens with a fee, a late payment only a full check finds, a repeated
+collection, a token that charges for transfers, a deferred fee, a failing address, several
+batches with an interruption after the journal, a payment that would now be smaller, and a
+flagged payer.

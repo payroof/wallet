@@ -7,6 +7,8 @@ enum PlanStepKind: String, Codable, Sendable {
   case authorization
   case permit
   case transferFrom = "transfer_from"
+  /// The factory moving deposits to the account.
+  case sweep
   /// Fee plumbing, not a payment to the recipient: shown small in Activity.
   var isInternal: Bool { self == .topUp || self == .permit }
 }
@@ -94,6 +96,8 @@ struct SendPlan: Codable, Equatable, Sendable {
     case expectedFee = "expected_fee"
     case gasPayers = "gas_payers"
   }
+  /// Collects from deposit contracts instead of sending.
+  var isSweep: Bool { steps.contains { $0.kind == .sweep } }
   /// More than a plain transfer: several legs, a gas payer, or any extra step.
   var needsFlow: Bool {
     steps.count > 1 || steps.contains { $0.sponsored } || sources.count > 1
@@ -142,13 +146,19 @@ enum SendProblem: Decodable, Equatable, Sendable {
 /// `{"plan": …, "more": …}` or `{"problem": …}`. Exactly one.
 enum SendPlanResponse: Decodable, Sendable {
   /// `more`: sending everything left payment addresses unread: send again for the rest.
-  case plan(SendPlan, more: Bool)
+  /// `payerUnchecked`: addresses it draws on whose payers are not all known.
+  case plan(SendPlan, more: Bool, payerUnchecked: Int)
   case problem(SendProblem)
-  private enum Keys: String, CodingKey { case plan, problem, more }
+  private enum Keys: String, CodingKey {
+    case plan, problem, more
+    case payerUnchecked = "payer_unchecked"
+  }
   init(from decoder: Decoder) throws {
     let values = try decoder.container(keyedBy: Keys.self)
     if let plan = try values.decodeIfPresent(SendPlan.self, forKey: .plan) {
-      self = .plan(plan, more: try values.decodeIfPresent(Bool.self, forKey: .more) ?? false)
+      self = .plan(
+        plan, more: try values.decodeIfPresent(Bool.self, forKey: .more) ?? false,
+        payerUnchecked: try values.decodeIfPresent(Int.self, forKey: .payerUnchecked) ?? 0)
     } else {
       self = .problem(try values.decode(SendProblem.self, forKey: .problem))
     }

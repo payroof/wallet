@@ -24,7 +24,7 @@
 | **Self-custody** | Recovery words, accounts and addresses are derived and stored on your device, in an Argon2id and XChaCha20-Poly1305 vault. |
 | **One balance, one Send** | Pick an asset, an amount (or Max) and a recipient. The wallet draws on the fewest addresses it needs, pays the gas of the ones that hold none, skips dust, and shows one review: what you send, the network fee, "N transfers". Choose addresses, fee payers, caps and every step under Advanced. |
 | **Screening, no third party** | Stablecoin issuer freezes and the Chainalysis sanctions oracle, asked through *your own* RPC node, plus your own deny and allow list. |
-| **Built for scale** | Totals and candidate addresses come from the project's holdings index in bounded pages (or a derived range to a gap limit without one), and every address is read from the chain again before it is signed for. Millions of addresses never sit in memory. |
+| **Built for scale** | Paid addresses are read from the server page by page and checked on the chain in bounded portions; every address is read again before it is signed for. Millions of addresses never sit in memory. |
 | **Safe to interrupt** | A send runs in rounds and journals what it signed before it broadcasts. Stopped half way, it resumes without paying anything twice. |
 | **Exact money** | Amounts are exact atomic strings end to end. No floating point, in Rust or in Swift. |
 | **Standalone core** | The Rust crate works as a library without any server and without Apple frameworks. |
@@ -36,16 +36,16 @@
  your addresses              one Send                                  the recipient
  ┌───────────────────┐ plan ┌────────────────────────────────────┐ run ┌───────────────┐
  │ own + payment     │─────▶│ 0x3fa1…  80.00 USDC  ✔  own gas    │────▶│ 100.00 USDC   │
- │ addresses, from   │ index│ 0x91bd…  12.50 USDC  ✔  gas payer  │     │ "4 transfers" │
- │ the holdings index│ or   │ 0x07ce…   9.00 USDC  ⚠  held back  │     │ fee ≈ 0.0007  │
- │ or a derived range│ range│ 0xc2e8…   3.00 USDC  ·  not needed │     └───────────────┘
+ │ addresses: those  │      │ 0x91bd…  12.50 USDC  ✔  gas payer  │     │ "4 transfers" │
+ │ known to be paid, │      │ 0x07ce…   9.00 USDC  ⚠  held back  │     │ fee ≈ 0.0007  │
+ │ or a derived range│      │ 0xc2e8…   3.00 USDC  ·  not needed │     └───────────────┘
  └───────────────────┘      └────────────────────────────────────┘
      public key only            screened and simulated on-chain          signed locally
 ```
 
 | Step | What happens | Where |
 | --- | --- | --- |
-| Read | Candidate payment addresses arrive in bounded pages (largest first from the index) and each balance is read from the chain again. Only what holds something is kept, up to a cap. | `send::source`, `send::Engine` |
+| Read | Candidate payment addresses arrive in bounded pages (largest known balance first) and each balance is read from the chain again. Only what holds something is kept, up to a cap. | `send::source`, `send::Engine` |
 | Screen | Each source, and the payers that paid it when known, is checked against issuer blacklists, the sanctions oracle and your list. Result: clean, flagged or blocked, with reasons. | `screening` |
 | Choose | Clean sources may be used. Flagged and blocked ones are held back until you include them (frozen ones cannot be included: the transfer would fail). | `send::found::Choices` |
 | Plan | Largest balances first, only as many as needed; a gas payer for sources with no coin; dust left out; fee cap and budget enforced; steps ordered by what must be mined first. | `send::plan` |
@@ -166,6 +166,9 @@ macos/ ios/     app targets (XcodeGen)
 
 ## Documentation
 
+Read it at **[payroof.github.io/wallet](https://payroof.github.io/wallet/)**, or here:
+
+- [Getting started](docs/getting-started.md)
 - [Features](docs/features.md)
 - [Sending and screening](docs/send.md)
 - [Apple apps: build variants, signing, development, release](docs/apple.md)

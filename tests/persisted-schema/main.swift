@@ -4,7 +4,7 @@ let settings = LocalSettings()
 let data = try JSONEncoder().encode(settings)
 let decoded = try JSONDecoder().decode(LocalSettings.self, from: data)
 precondition(
-  decoded.version == LocalSettings.schema && decoded.connections.isEmpty && decoded.networks.isEmpty
+  decoded.version == LocalSettings.schema && decoded.storeLinks.isEmpty && decoded.networks.isEmpty
 )
 let complete = try JSONSerialization.jsonObject(with: data) as! [String: Any]
 for key in complete.keys {

@@ -19,9 +19,19 @@ pub struct Found {
     pub balance: BigUint,
     /// What screening found.
     pub verdict: Verdict,
+    /// The amount all of whose payers are known (see [`Found::payer_checked`]).
+    pub paid: Option<BigUint>,
     /// Gas limit of its transfer to the current recipient, once the chain simulated it.
     /// `None` while not simulated or when the simulation failed.
     pub gas: Option<u32>,
+}
+
+impl Found {
+    /// Whether the payers of the whole balance are known. `None` for the account's own
+    /// addresses, which are not paid by customers.
+    pub fn payer_checked(&self) -> Option<bool> {
+        (!self.own).then(|| self.paid.as_ref().is_some_and(|paid| *paid >= self.balance))
+    }
 }
 
 /// The user's decisions by derivation path: included despite the risk, or excluded.

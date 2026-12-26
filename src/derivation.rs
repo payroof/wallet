@@ -123,6 +123,33 @@ pub fn payment_root(slot: u32) -> anyhow::Result<String> {
     anyhow::ensure!(slot < HARDENED, "slot exhausted");
     Ok(format!("m/44'/60'/{slot}'/1"))
 }
+/// The path of the address that receives and sweeps the money of a deposit project:
+/// the account's first own address.
+pub fn merchant_path(slot: u32) -> anyhow::Result<String> {
+    Ok(format!("{}/0", root_path(slot)?))
+}
+/// The BIP-85 application path of 32 bytes of entropy, `m/83696968'/128169'/32'/{slot}'`:
+/// the account's slot numbers it.
+const BIP85_ROOT: &str = "m/83696968'/128169'/32'";
+/// The HMAC key BIP-85 prescribes for turning the derived private key into entropy.
+const BIP85_HMAC_KEY: &[u8] = b"bip-entropy-from-k";
+/// The account's independent BIP-85 entropy, from which its recovery key and its deposit
+/// namespace are made. Wiped on drop.
+pub(crate) fn bip85_entropy(
+    mnemonic: &str,
+    passphrase: &str,
+    slot: u32,
+) -> anyhow::Result<Zeroizing<[u8; 32]>> {
+    anyhow::ensure!(slot < HARDENED, "slot exhausted");
+    let key = private_key(mnemonic, passphrase, &format!("{BIP85_ROOT}/{slot}'"))?;
+    let mut mac = Hmac::<Sha512>::new_from_slice(BIP85_HMAC_KEY)
+        .map_err(|_| anyhow::anyhow!("invalid key material"))?;
+    mac.update(&*key);
+    let full = Zeroizing::new(<[u8; 64]>::from(mac.finalize().into_bytes()));
+    let mut entropy = Zeroizing::new([0u8; 32]);
+    entropy.copy_from_slice(&full[..32]);
+    Ok(entropy)
+}
 /// The private key at `path` of the wallet, wiped on drop.
 pub fn private_key(
     mnemonic: &str,

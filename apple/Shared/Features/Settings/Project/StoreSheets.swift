@@ -17,7 +17,7 @@ enum StoreLinks {
 /// folded away.
 struct NewStoreSheet: View {
   @Environment(WalletModel.self) private var model
-  let connection: PathConnection
+  let project: ProjectSummary
   let close: () -> Void
   /// The Stor server stores are created on: ours by default, any other the user enters.
   @State private var server = ""
@@ -29,16 +29,16 @@ struct NewStoreSheet: View {
   @State private var serverShown = false
   @State private var subdomain = ""
   @State private var sheet = ""
-  private var running: Bool { model.isRunning(.connection(connection.id)) }
+  private var running: Bool { model.isRunning(.connection(project.id)) }
   private var cleanServer: String { server.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var cleanSheet: String { sheet.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var valid: Bool {
-    info != nil && model.canRun(.connection(connection.id)) && Stor.validSubdomain(subdomain)
+    info != nil && model.canRun(.connection(project.id)) && Stor.validSubdomain(subdomain)
       && !cleanSheet.isEmpty
   }
   var body: some View {
     WalletSheet(
-      "New store", subtitle: connection.project, icon: "storefront", closeDisabled: running,
+      "New store", subtitle: project.name, icon: "storefront", closeDisabled: running,
       status: model.feedback?.status ?? .idle, dismissStatus: { model.feedback = nil },
       close: close
     ) {
@@ -114,10 +114,10 @@ struct NewStoreSheet: View {
     .onChange(of: model.lockEpoch) { _, _ in sheet = "" }
     .task {
       // The first store takes the project's name. Later ones need their own.
-      if model.state.settings.storeLinks[connection.id, default: []].isEmpty
-        && Stor.validSubdomain(connection.project)
+      if model.state.settings.storeLinks[project.id, default: []].isEmpty
+        && Stor.validSubdomain(project.name)
       {
-        subdomain = connection.project
+        subdomain = project.name
       }
       if server.isEmpty { server = model.state.settings.storServer }
       if info == nil { await load() }
@@ -128,7 +128,7 @@ struct NewStoreSheet: View {
     let address = subdomain
     model.run(
       .createStore(
-        connection.origin, connection.project, info.stor, address, cleanSheet,
+        project.id, info.stor, address, cleanSheet,
         link: info.url(address))
     ) { close() }
   }
@@ -159,12 +159,12 @@ struct NewStoreSheet: View {
 /// paste there. Nothing is sent to Stor. The store's link joins the list when given.
 struct ConnectStoreSheet: View {
   @Environment(WalletModel.self) private var model
-  let connection: PathConnection
+  let project: ProjectSummary
   let close: () -> Void
   @State private var store = ""
   @State private var url = ""
   @State private var key = ""
-  private var running: Bool { model.isRunning(.connection(connection.id)) }
+  private var running: Bool { model.isRunning(.connection(project.id)) }
   /// The store's link as pasted (`https://my-store.stor.top/…`) or just its name.
   private var parsed: (subdomain: String, link: String?) {
     let value = store.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -175,11 +175,11 @@ struct ConnectStoreSheet: View {
     return (host.split(separator: ".").first.map(String.init) ?? "", origin)
   }
   private var valid: Bool {
-    Stor.validSubdomain(parsed.subdomain) && model.canRun(.connection(connection.id))
+    Stor.validSubdomain(parsed.subdomain) && model.canRun(.connection(project.id))
   }
   var body: some View {
     WalletSheet(
-      key.isEmpty ? "Connect store" : "Paste into the sheet", subtitle: connection.project,
+      key.isEmpty ? "Connect store" : "Paste into the sheet", subtitle: project.name,
       icon: "storefront", closeDisabled: running,
       status: model.feedback?.status ?? .idle, dismissStatus: { model.feedback = nil },
       close: finish
@@ -258,7 +258,7 @@ struct ConnectStoreSheet: View {
   private func connect() {
     guard valid else { return }
     let (subdomain, link) = parsed
-    model.run(.storeKey(connection.origin, connection.project, subdomain, link: link)) {
+    model.run(.storeKey(project.id, subdomain, link: link)) {
       url = model.issuedStoreURL
       key = model.issuedToken
       model.issuedToken = ""

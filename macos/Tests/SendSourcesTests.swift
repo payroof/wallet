@@ -71,22 +71,10 @@ final class SendSourcesTests: XCTestCase {
     XCTAssertNil(settings.maxFeePerGas)
   }
 
-  func testTheIndexTotalsDecode() throws {
-    let json = """
-      [{"chain":"eip155:1","asset":"eip155:1/slip44:60","total":"123450000","addresses":"1532",
-        "height":"21000000"}]
-      """
-    let totals = try SendCoding.decode([HoldingTotal].self, json)
-    XCTAssertEqual(totals[0].total, "123450000")
-    XCTAssertEqual(totals[0].addresses, "1532")
-  }
-
   func testAPaymentBranchIsNamedAsAllPaymentAddresses() {
     XCTAssertEqual(WalletText.addressName("m/44'/60'/0'/1"), "All payment addresses")
     XCTAssertEqual(WalletText.addressName("m/44'/60'/0'/1/7"), "Payment 7")
     XCTAssertEqual(WalletText.addressName("m/44'/60'/0'/0/2"), "Address 2")
-    let card = ProjectCard(slot: 3, label: "A", paths: [])
-    XCTAssertEqual(card.paymentRoot, "m/44'/60'/3'/1")
   }
 
   func testTheSlotOfAPathComesFromItsAccountLevel() {

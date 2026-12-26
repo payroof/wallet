@@ -158,6 +158,21 @@ pub enum Kind {
     Authorization,
     Permit,
     TransferFrom,
+    /// The deposit factory's `sweep`, sent by the merchant.
+    Sweep,
+}
+
+/// What a `sweep` step is made of. The calldata is always built from these, never stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SweepCall {
+    /// `0x` and 64 hex digits.
+    pub namespace: String,
+    /// The token, or the zero address for the coin.
+    pub asset: String,
+    pub fee_recipient: Option<String>,
+    pub fee_bps: u16,
+    pub indexes: Vec<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +222,8 @@ pub struct Step {
     /// Whether the chain already simulated this call while planning. Otherwise it is
     /// simulated right before it is signed (a signature call cannot be earlier).
     pub simulated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep: Option<SweepCall>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -600,6 +617,7 @@ fn build_steps(input: &Input<'_>, selection: &Selection<'_>) -> Vec<Step> {
         maximum_fee: fee_for(input, gas),
         after,
         simulated,
+        sweep: None,
     };
     for leg in &selection.legs {
         let holder = leg.holder;

@@ -86,8 +86,9 @@ struct ActivityLook {
 
   private init(sent transfer: LocalTransfer, state: WalletSnapshot) {
     let internalStep = transfer.isInternal
-    direction = internalStep ? .fee : .sent
-    title = internalStep ? SendDetails.title(transfer.kind) : "Sent"
+    direction = internalStep ? .fee : transfer.kind == .sweep ? .received : .sent
+    let collected = transfer.kind == .sweep
+    title = internalStep ? SendDetails.title(transfer.kind) : collected ? "Collected" : "Sent"
     icon = SendDetails.icon(transfer.kind)
     status = TransferStatusStyle(transfer.status)
     pending = transfer.status == "pending"
@@ -97,7 +98,7 @@ struct ActivityLook {
     shortAmount =
       Self.rounded(transfer.amount, asset: transfer.assetSnapshot, id: transfer.asset)
       ?? amount
-    sign = internalStep ? "" : "−"
+    sign = internalStep ? "" : collected ? "+" : "−"
     let asset = transfer.assetSnapshot
     let known = asset.id == transfer.asset
     symbol = known ? asset.symbol : nil

@@ -78,7 +78,9 @@ struct SendDraft {
     WalletPortfolio.holdings(state, account: account).first { $0.asset.id == assetID }
   }
   var available: CachedBalance? {
-    holding.flatMap { item in item.checked.map { CachedBalance(atomic: item.total, date: $0) } }
+    holding.flatMap { item in
+      item.checked.map { CachedBalance(atomic: item.spendable, date: $0) }
+    }
   }
   /// The most this account can send of the asset, when Max or a review worked it out:
   /// for a network's coin, its balance less the fees of its transfers.

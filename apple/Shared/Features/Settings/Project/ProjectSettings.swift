@@ -1,10 +1,11 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The Project page, for the current account. An account has one project: its addresses
 /// are numbered from the same root on every server, so a second project would hand out
-/// the same addresses again. The page shows the project and its actions in one header
-/// row, its stores, every credential of the project (pairings, stores' keys and created
-/// tokens) in one list, and the project's public details folded away below.
+/// the same addresses again. The page shows the project and what stands in its way, what
+/// its payment addresses hold, its stores, every credential of the project (pairings,
+/// stores' keys and created tokens) in one list, and its public details folded away.
 struct ProjectSettings: View {
   @Environment(WalletModel.self) private var model
   @State private var connecting = false
@@ -14,24 +15,29 @@ struct ProjectSettings: View {
   @State private var connectingStore = false
   @State private var detailsShown = false
   @State private var revoking: AccessGrant?
-  @State private var disconnecting: PathConnection?
-  /// Which icon started the command running on the connection, so only it spins.
+  @State private var disconnecting: ProjectSummary?
+  @State private var importing = false
+  /// Which icon started the command running on the project, so only it spins.
   @State private var started: Started?
-  private enum Started { case find, refresh }
-  private var connection: PathConnection? { model.connection }
+  private enum Started { case sync, refresh }
+  private var project: ProjectSummary? { model.project }
   /// The server no longer accepts this device's credential for the project.
-  private var connectionRevoked: Bool {
-    connection.map { model.state.revokedConnections.contains($0.id) } ?? false
+  private var revoked: Bool {
+    project.map { model.state.revokedConnections.contains($0.id) } ?? false
+  }
+  /// Connected, and nothing keeps the project from being used.
+  private var usable: Bool {
+    project.map { $0.connected && $0.blocked == nil && !$0.unverified && !revoked } ?? false
   }
   private var grantsLoaded: Bool {
-    connection.map { model.state.grantsConnection == $0.id } ?? false
+    project.map { model.state.grantsConnection == $0.id } ?? false
   }
-  /// Commands on one connection run one at a time. The rest of the wallet stays usable.
-  private func canRun(_ connection: PathConnection) -> Bool {
-    model.canRun(.connection(connection.id))
+  /// Commands on one project run one at a time. The rest of the wallet stays usable.
+  private func canRun(_ project: ProjectSummary) -> Bool {
+    model.canRun(.connection(project.id))
   }
   private func running(_ action: Started) -> Bool {
-    started == action && connection.map { model.isRunning(.connection($0.id)) } == true
+    started == action && project.map { model.isRunning(.connection($0.id)) } == true
   }
   private func start(_ action: Started, _ command: WalletCommand) {
     started = action
@@ -40,23 +46,32 @@ struct ProjectSettings: View {
 
   var body: some View {
     Group {
-      if let connection {
+      if let project {
         VStack(alignment: .leading, spacing: 20) {
-          header(connection)
-          if !connectionRevoked {
-            stores(connection)
-            access(connection)
+          header(project)
+          ProjectStatus(project: project, revoked: revoked)
+          ProjectBalances(project: project, importData: { importing = true })
+          if usable {
+            stores(project)
+            access(project)
           }
-          details(connection)
+          details(project)
         }
       } else {
         // Nothing to manage yet: one centred invitation to connect.
         WalletEmptyState(
           icon: "link", title: "No project", detail: "Accept payments to this account."
         ) {
-          WalletAction(title: "Connect", icon: "link", expand: false) {
-            model.feedback = nil
-            connecting = true
+          VStack(spacing: 10) {
+            WalletAction(title: "Connect", icon: "link", expand: false) {
+              model.feedback = nil
+              connecting = true
+            }
+            WalletAction(
+              title: "Import payment data", icon: "square.and.arrow.down", role: .tertiary,
+              expand: false
+            ) { importing = true }
+            .disabled(!model.canRun(.connecting))
           }
           .disabled(model.busy)
         }
@@ -64,26 +79,27 @@ struct ProjectSettings: View {
       }
     }
     // The project's credentials are listed as soon as the page opens.
-    .task(id: connection?.id) { await loadGrants() }
+    .task(id: usable ? project?.id : nil) { await loadGrants() }
+    .paymentFiles(importing: $importing)
     .walletSheet(isPresented: $connecting) {
       ConnectProjectSheet { connecting = false }
     }
     .walletSheet(isPresented: $pairing) {
-      PairSheet(project: connection?.project ?? "") { pairing = false }
+      PairSheet(project: project?.id ?? "") { pairing = false }
     }
     .walletSheet(isPresented: $creatingToken) {
-      if let connection {
-        NewTokenSheet(connection: connection) { creatingToken = false }
+      if let project {
+        NewTokenSheet(project: project) { creatingToken = false }
       }
     }
     .walletSheet(isPresented: $creatingStore) {
-      if let connection {
-        NewStoreSheet(connection: connection) { creatingStore = false }
+      if let project {
+        NewStoreSheet(project: project) { creatingStore = false }
       }
     }
     .walletSheet(isPresented: $connectingStore) {
-      if let connection {
-        ConnectStoreSheet(connection: connection) { connectingStore = false }
+      if let project {
+        ConnectStoreSheet(project: project) { connectingStore = false }
       }
     }
     .walletDismissOnLock {
@@ -94,14 +110,15 @@ struct ProjectSettings: View {
       creatingToken = false
       creatingStore = false
       connectingStore = false
+      importing = false
     }
     .alert(
-      "Disconnect \(disconnecting?.project ?? "project")?",
+      "Disconnect \(disconnecting?.name ?? "project")?",
       isPresented: Binding(get: { disconnecting != nil }, set: { if !$0 { disconnecting = nil } })
     ) {
       Button("Cancel", role: .cancel) { disconnecting = nil }
       Button("Disconnect", role: .destructive) {
-        if let item = disconnecting { model.run(.disconnect(item.origin, item.project)) }
+        if let item = disconnecting { model.run(.disconnect(item.id)) }
         disconnecting = nil
       }
     } message: {
@@ -115,8 +132,8 @@ struct ProjectSettings: View {
     ) {
       Button("Cancel", role: .cancel) { revoking = nil }
       Button("Revoke", role: .destructive) {
-        if let grant = revoking, let connection {
-          model.run(.revokeGrant(connection.origin, connection.project, grant.id))
+        if let grant = revoking, let project {
+          model.run(.revokeGrant(project.id, grant.id))
         }
         revoking = nil
       }
@@ -129,61 +146,71 @@ struct ProjectSettings: View {
 
   // MARK: Header
 
-  private func header(_ connection: PathConnection) -> some View {
-    WalletCard(padding: 12) {
+  private func header(_ project: ProjectSummary) -> some View {
+    let connected = project.connected && !revoked
+    return WalletCard(padding: 12) {
       HStack(spacing: 10) {
-        projectLabel(connection)
+        projectLabel(project)
         Spacer(minLength: 8)
-        if connectionRevoked {
+        if !connected {
           WalletAction(
-            title: "Reconnect", icon: "arrow.clockwise", expand: false,
-            busy: model.isRunning(.connection(connection.id)), busyTitle: "Reconnecting…"
+            title: revoked ? "Reconnect" : "Connect", icon: "arrow.clockwise", expand: false,
+            busy: model.isRunning(.connecting), busyTitle: "Connecting…"
           ) {
-            model.run(.connect(connection.origin, connection.project, connection.slot))
+            model.run(
+              .connect(
+                ConnectRequest(
+                  origin: project.origin, name: project.name, slot: project.slot,
+                  mode: project.mode ?? .bip32)))
           }
           .fixedSize()
-          .disabled(!canRun(connection))
+          .disabled(!model.canRun(.connecting))
         } else {
           WalletIconButton(
-            title: "Find new addresses", icon: "arrow.down.circle",
-            busy: running(.find), quiet: true
+            title: "Refresh project", icon: "arrow.down.circle",
+            busy: running(.sync), quiet: true
           ) {
-            start(.find, .sync(connection.origin, connection.project, connection.slot))
+            start(.sync, .refreshProject(project.id))
           }
           .help(Self.discovery)
-          .disabled(!canRun(connection))
+          .disabled(!canRun(project))
         }
-        WalletIconButton(
-          title: "Disconnect", icon: "minus.circle", quiet: true,
-          tint: AnyShapeStyle(WalletTheme.danger)
-        ) { disconnecting = connection }
-        .disabled(!canRun(connection))
+        if project.connected {
+          WalletIconButton(
+            title: "Disconnect", icon: "minus.circle", quiet: true,
+            tint: AnyShapeStyle(WalletTheme.danger)
+          ) { disconnecting = project }
+          .disabled(!canRun(project))
+        }
       }
     }
   }
 
-  private func projectLabel(_ item: PathConnection) -> some View {
-    let lost = connectionRevoked
+  private func projectLabel(_ item: ProjectSummary) -> some View {
+    let trouble = revoked || !item.connected || item.blocked != nil || item.unverified
+    let state =
+      revoked
+      ? "Access revoked"
+      : !item.connected
+        ? "Not connected"
+        : item.unverified
+          ? "Not verified yet" : item.blocked != nil ? "Blocked" : item.host
     return HStack(spacing: 8) {
-      Circle().fill(lost ? WalletTheme.warning : WalletTheme.success).frame(width: 8, height: 8)
+      Circle().fill(trouble ? WalletTheme.warning : WalletTheme.success).frame(width: 8, height: 8)
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 0) {
-        Text(item.project).font(.callout.weight(.semibold)).lineLimit(1)
-        Text(lost ? "Access revoked" : Self.host(item))
-          .font(.caption).foregroundStyle(lost ? WalletTheme.warning : WalletTheme.muted)
+        Text(item.name).font(.callout.weight(.semibold)).lineLimit(1)
+        Text(state)
+          .font(.caption).foregroundStyle(trouble ? WalletTheme.warning : WalletTheme.muted)
           .lineLimit(1).truncationMode(.middle)
       }
     }
     .accessibilityElement(children: .combine)
   }
 
-  static func host(_ item: PathConnection) -> String {
-    URL(string: item.origin)?.host ?? item.origin
-  }
-
   // MARK: Access
 
-  private func access(_ connection: PathConnection) -> some View {
+  func access(_ project: ProjectSummary) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       WalletSectionHeader("Access") {
         HStack(spacing: 2) {
@@ -196,9 +223,9 @@ struct ProjectSettings: View {
             title: "Refresh access", icon: "arrow.clockwise",
             busy: running(.refresh), quiet: true
           ) {
-            start(.refresh, .grants(connection.origin, connection.project))
+            start(.refresh, .grants(project.id))
           }
-          .disabled(!canRun(connection))
+          .disabled(!canRun(project))
         }
       }
       WalletCard(padding: 12) {
@@ -209,7 +236,7 @@ struct ProjectSettings: View {
             Text("No credentials").font(.callout).foregroundStyle(WalletTheme.muted)
           } else {
             ForEach(model.state.grants) { grant in
-              grantRow(grant, connection)
+              grantRow(grant, project)
               if grant.id != model.state.grants.last?.id { Divider() }
             }
           }
@@ -219,7 +246,7 @@ struct ProjectSettings: View {
     }
   }
 
-  private func grantRow(_ grant: AccessGrant, _ connection: PathConnection) -> some View {
+  func grantRow(_ grant: AccessGrant, _ project: ProjectSummary) -> some View {
     HStack(alignment: .center, spacing: 10) {
       VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 8) {
@@ -243,28 +270,23 @@ struct ProjectSettings: View {
         title: "Revoke \(grant.name)", icon: "xmark.circle", quiet: true,
         tint: AnyShapeStyle(WalletTheme.danger)
       ) { revoking = grant }
-      .disabled(!canRun(connection))
+      .disabled(!canRun(project))
     }
   }
 
   // MARK: Details
 
-  /// The project's public facts, folded away: the server, how many of the account's
-  /// addresses it handed out, and the watch root it was given with its fingerprint.
-  private func details(_ connection: PathConnection) -> some View {
-    WalletDisclosure(
-      "Details", detail: addressCount, expanded: $detailsShown
-    ) {
+  /// The project's public facts, folded away.
+  private func details(_ project: ProjectSummary) -> some View {
+    WalletDisclosure("Details", expanded: $detailsShown) {
       VStack(alignment: .leading, spacing: 8) {
         WalletCard(padding: 0) {
           VStack(alignment: .leading, spacing: 0) {
-            PublicValue(label: "Server", value: connection.origin)
+            PublicValue(label: "Server", value: project.origin)
             Divider()
-            WalletDetailRow(label: "Addresses", value: addressCount)
+            PublicValue(label: "Project ID", value: project.projectID)
             Divider()
-            PublicValue(label: "Fingerprint", value: connection.fingerprint)
-            Divider()
-            PublicValue(label: "Watch root", value: connection.root)
+            PublicValue(label: "Your first address", value: project.merchant)
           }
           .padding(.horizontal, 14).padding(.vertical, 4)
         }
@@ -275,14 +297,10 @@ struct ProjectSettings: View {
       }
     }
   }
-  /// When the project's new payment addresses are looked for. Nothing polls the server
-  /// in the background: it only hears from this device when asked.
+  /// When the project's payments are looked for. Nothing polls the server in the
+  /// background: it only hears from this device when asked.
   static let discovery =
-    "New addresses are found when you connect, with every refresh of this account, and with Find new addresses. Nothing checks in the background."
-  private var addressCount: String {
-    let count = model.currentAccount?.paths.count ?? 0
-    return count == 1 ? "1 address" : "\(count) addresses"
-  }
+    "Payments are looked for when you connect, with every refresh of this account, and with Refresh project. Nothing checks in the background."
 
   // MARK: Stores
 
@@ -290,8 +308,8 @@ struct ProjectSettings: View {
   /// sheet that creates one, Connect store gives a store made elsewhere (on Stor's page,
   /// or from another device) its URL and KEY. A project can back several stores: each has
   /// its own key and webhook, and its own orders' payment addresses.
-  private func stores(_ connection: PathConnection) -> some View {
-    let urls = model.state.settings.storeLinks[connection.id, default: []]
+  func stores(_ project: ProjectSummary) -> some View {
+    let urls = model.state.settings.storeLinks[project.id, default: []]
     return VStack(alignment: .leading, spacing: 8) {
       WalletSectionHeader("Stores", detail: urls.isEmpty ? "" : "\(urls.count)") {
         HStack(spacing: 2) {
@@ -299,12 +317,12 @@ struct ProjectSettings: View {
             model.feedback = nil
             connectingStore = true
           }
-          .disabled(!canRun(connection))
+          .disabled(!canRun(project))
           WalletIconButton(title: "New store", icon: "plus", quiet: true) {
             model.feedback = nil
             creatingStore = true
           }
-          .disabled(!canRun(connection))
+          .disabled(!canRun(project))
         }
       }
       WalletCard(padding: urls.isEmpty ? 12 : 6) {
@@ -319,7 +337,7 @@ struct ProjectSettings: View {
       }
     }
   }
-  private func storeRow(_ url: String) -> some View {
+  func storeRow(_ url: String) -> some View {
     Link(destination: URL(string: url) ?? URL(fileURLWithPath: "/")) {
       HStack(spacing: 10) {
         Image(systemName: "storefront").foregroundStyle(WalletTheme.accent)
@@ -338,14 +356,14 @@ struct ProjectSettings: View {
   }
 
   /// Lists the project's credentials. Waits briefly for a command running on the same
-  /// connection.
+  /// project.
   private func loadGrants() async {
-    guard let connection, !connectionRevoked, !grantsLoaded else { return }
-    for _ in 0..<40 where !canRun(connection) {
+    guard let project, usable, !grantsLoaded else { return }
+    for _ in 0..<40 where !canRun(project) {
       try? await Task.sleep(for: .milliseconds(150))
       if Task.isCancelled { return }
     }
-    guard canRun(connection) else { return }
-    model.run(.grants(connection.origin, connection.project))
+    guard canRun(project) else { return }
+    model.run(.grants(project.id))
   }
 }

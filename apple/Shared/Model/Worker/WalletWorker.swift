@@ -26,6 +26,11 @@ actor WalletWorker {
   /// queries) would otherwise fail on every refresh.
   var historyRetry: [String: Date] = [:]
   static let historyBackoff: TimeInterval = 900
+  /// An account made because the chosen one couldn't take a project, until it has one:
+  /// a retry connects it rather than making another.
+  var spareAccount: UInt32?
+  /// Which of a network's endpoints the next balance portion asks.
+  var endpointTurn: [String: Int] = [:]
 
   /// What a command reports besides the new state.
   struct Outcome {
@@ -44,6 +49,10 @@ actor WalletWorker {
     var maximum: SendLimit?
     /// The slot of the account this command created.
     var created: UInt32?
+    /// Why the server did not register a project (its code).
+    var refusal: String?
+    /// An export document to save.
+    var export: String?
   }
 
   func perform(_ command: WalletCommand) async throws -> WorkerResult {
@@ -66,30 +75,28 @@ actor WalletWorker {
     case .removeAccount(let slot): outcome = try removeAccount(slot: slot)
     case .address(let slot, let index): outcome = try newAddress(slot: slot, index: index)
     case .exact(let path): outcome = try exactAddress(path)
-    case .connect(let origin, let project, let slot):
-      outcome = try await connect(origin: origin, project: project, slot: slot)
-    case .sync(let origin, let project, let slot):
-      outcome = try await sync(origin: origin, project: project, slot: slot)
-    case .disconnect(let origin, let project):
-      outcome = try disconnect(origin: origin, project: project)
-    case .pairing(let link, let project, let allow):
-      outcome = try await pairing(link: link, project: project, allow: allow)
+    case .connect(let request): outcome = try await connect(request)
+    case .refreshProject(let id): outcome = try await refreshProject(id)
+    case .acknowledgeFees(let id): outcome = try acknowledgeFees(id)
+    case .startCheck(let id, let limit): outcome = try await startCheck(id, limit: limit)
+    case .checkStep(let id): outcome = try await checkStep(id)
+    case .exportPayments(let id): outcome = try exportPayments(id)
+    case .importPayments(let document): outcome = try importPayments(document)
+    case .disconnect(let id): outcome = try disconnect(id)
+    case .collect(let selection): outcome = try await collect(selection)
+    case .pairing(let link, let id, let allow):
+      outcome = try await pairing(link: link, id: id, allow: allow)
     case .dismissAccess: outcome = dismissAccess()
-    case .grants(let origin, let project):
-      outcome = try await grants(origin: origin, project: project)
-    case .revokeGrant(let origin, let project, let id):
-      outcome = try await revokeGrant(origin: origin, project: project, id: id)
-    case .createStore(let origin, let project, let stor, let subdomain, let source, let link):
+    case .grants(let id): outcome = try await grants(id)
+    case .revokeGrant(let id, let grant): outcome = try await revokeGrant(id, grant: grant)
+    case .createStore(let id, let stor, let subdomain, let source, let link):
       outcome = try await createStore(
-        origin: origin, project: project, stor: stor, subdomain: subdomain, source: source,
-        link: link)
-    case .storeKey(let origin, let project, let subdomain, let link):
-      outcome = try await storeKey(
-        origin: origin, project: project, subdomain: subdomain, link: link)
+        id, stor: stor, subdomain: subdomain, source: source, link: link)
+    case .storeKey(let id, let subdomain, let link):
+      outcome = try await storeKey(id, subdomain: subdomain, link: link)
     case .storServer(let origin): outcome = try setStorServer(origin)
-    case .createGrant(let origin, let project, let name, let permissions):
-      outcome = try await createGrant(
-        origin: origin, project: project, name: name, permissions: permissions)
+    case .createGrant(let id, let name, let permissions):
+      outcome = try await createGrant(id, name: name, permissions: permissions)
     case .addEndpoint(let chain, let url, let replacing):
       outcome = try await addEndpoint(chain: chain, url: url, replacing: replacing)
     case .selectEndpoint(let chain, let url): outcome = try selectEndpoint(chain: chain, url: url)
@@ -136,7 +143,8 @@ actor WalletWorker {
     return WorkerResult(
       snapshot: published(), notice: outcome.notice, warning: outcome.warning,
       words: outcome.words, run: outcome.run, token: outcome.token,
-      storeURL: outcome.storeURL, maximum: outcome.maximum, created: outcome.created)
+      storeURL: outcome.storeURL, maximum: outcome.maximum, created: outcome.created,
+      refusal: outcome.refusal, export: outcome.export)
   }
   /// The snapshot handed to the host, with the next revision.
   func published() -> WalletSnapshot {
@@ -174,16 +182,29 @@ actor WalletWorker {
   func encode<T: Encodable>(_ value: T) throws -> String {
     String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
   }
-  /// Writes the vault, the accounts and the settings.
+  /// Writes the vault, the accounts, the projects' public data and the settings.
   func save() throws {
     guard let wallet, let storage else { throw CocoaError(.fileWriteNoPermission) }
     try storage.write("vault.json", wallet.vaultJson())
     try storage.write("projects.json", wallet.publicJson())
+    try storage.write("payments.json", wallet.paymentsJson())
     try storage.write("settings.json", encode(snapshot.settings))
   }
   func refreshProjects(_ wallet: Wallet) throws {
     struct PublicState: Decodable { var visible: [ProjectCard] }
     snapshot.projects = try decode(PublicState.self, wallet.publicJson()).visible
+    // The projects' data is read with the session open. A lock keeps what was shown.
+    guard wallet.isUnlocked() else { return }
+    snapshot.paymentProjects = try decode([ProjectSummary].self, wallet.paymentProjects())
+    snapshot.projectTotals = try Dictionary(
+      uniqueKeysWithValues: snapshot.paymentProjects.map { project in
+        (
+          project.id,
+          try decode(
+            [ProjectTotal].self,
+            wallet.projectBalances(origin: project.origin, id: project.projectID))
+        )
+      })
   }
 }
 
@@ -200,4 +221,6 @@ struct WorkerResult: Sendable {
   var maximum: SendLimit?
   /// The slot of the account the command created. The snapshot contains it.
   var created: UInt32?
+  var refusal: String?
+  var export: String?
 }

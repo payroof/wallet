@@ -17,28 +17,46 @@ struct TransferConfirmationView: View {
   private var failed: Bool { (progress?.failed ?? 0) > 0 }
   /// A started send that can go on: it stopped, but its journal and plan are kept.
   private var canContinue: Bool { model.interrupted && !sending }
+  /// The plan collects from deposit contracts rather than sending.
+  private var collecting: Bool { model.state.plan?.isSweep == true }
+  private var title: String {
+    if collecting { return model.resuming ? "Continue collecting" : "Review collection" }
+    return model.resuming ? "Continue sending" : "Review transfer"
+  }
 
   var body: some View {
     WalletSheet(
-      model.resuming ? "Continue sending" : "Review transfer",
+      title,
       subtitle: model.resuming
-        ? "This send was interrupted. Nothing is sent twice."
-        : "Transfers can't be reversed.",
-      icon: "paperplane", closeTitle: failed ? "Close" : "Cancel transfer",
+        ? "It was interrupted. Nothing is sent twice."
+        : collecting
+          ? "Into your own account. Transactions can't be reversed."
+          : "Transfers can't be reversed.",
+      icon: collecting ? "tray.and.arrow.down" : "paperplane",
+      closeTitle: failed ? "Close" : collecting ? "Cancel" : "Cancel transfer",
       closeDisabled: sending,
       status: model.feedback?.status ?? .idle, dismissStatus: { model.feedback = nil },
       close: { model.run(.confirmPlan(false)) }
     ) {
       if let plan = model.state.plan {
         if let banner = progressBanner(plan) { banner }
-        summary(plan)
+        if plan.isSweep {
+          CollectReview(plan: plan, editable: progress == nil && !sending)
+        } else {
+          summary(plan)
+        }
+        if model.state.planPayerUnchecked > 0 {
+          WalletNote(
+            "\(model.state.planPayerUnchecked) \(model.state.planPayerUnchecked == 1 ? "address" : "addresses"): payer not checked.",
+            icon: "questionmark.circle")
+        }
         if plan.heldBack > 0 { heldBackNote(plan) }
         if model.state.planMore {
           WalletNote(
             "More payments are waiting than one send draws on. Send again afterwards to move the rest.",
             tone: .accent, icon: "tray.full")
         }
-        if plan.needsFlow {
+        if plan.needsFlow && !plan.isSweep {
           WalletCard {
             VStack(alignment: .leading, spacing: 12) {
               Text(flowCaption(plan)).font(.footnote).foregroundStyle(WalletTheme.muted)
@@ -52,7 +70,7 @@ struct TransferConfirmationView: View {
             "Details", detail: "\(plan.steps.count) \(plan.steps.count == 1 ? "step" : "steps")",
             expanded: $showDetails
           ) {
-            SendDetails(plan: plan, editable: progress == nil)
+            SendDetails(plan: plan, editable: progress == nil && !plan.isSweep)
           }
         }
         WalletDisclosure("Technical details", expanded: $showTechnical) {
@@ -86,7 +104,9 @@ struct TransferConfirmationView: View {
       ) {
         // Deliberately no default (Return) shortcut: signing needs an explicit click.
         WalletAction(
-          title: canContinue ? "Continue sending" : "Confirm & sign locally", icon: "lock.shield",
+          title: canContinue
+            ? (collecting ? "Continue collecting" : "Continue sending") : "Confirm & sign locally",
+          icon: "lock.shield",
           busy: sending, busyTitle: "Signing securely…"
         ) { model.send() }
         .disabled(sending || (progress != nil && !canContinue) || model.state.plan == nil)
@@ -170,6 +190,11 @@ struct TransferConfirmationView: View {
       return WalletNote(
         "\(progress.failed) \(progress.failed == 1 ? "step" : "steps") could not be sent. The others go on. Nothing is lost: send again afterwards for what is left.",
         tone: .danger, icon: "xmark.octagon.fill")
+    }
+    if plan.isSweep {
+      return WalletNote(
+        "Collecting: \(progress.confirmed) of \(progress.total) transactions confirmed…",
+        tone: .accent, icon: "tray.and.arrow.down")
     }
     return WalletNote(
       progress.transfers <= 1

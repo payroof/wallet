@@ -1,20 +1,33 @@
-use crate::path_source::PaymentFeed;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 #[derive(Default, Serialize, Deserialize)]
 pub struct Projects {
     used: BTreeSet<u32>,
     pub visible: Vec<Project>,
+    /// Accounts whose payment addresses were ever registered with a server, or may have
+    /// been: they are never registered again. `None` only in a file of 0.4.1, until
+    /// [`Projects::migrate`].
+    #[serde(default)]
+    payment_used: Option<BTreeSet<u32>>,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Project {
     pub slot: u32,
     pub label: String,
     /// The account's own addresses (`…'/0/<index>`), a few and chosen by the user. The
-    /// payment addresses a project hands out are not listed here, however many there are:
-    /// only how far their feed was read is kept.
+    /// payment addresses a project hands out are not listed here.
     pub paths: BTreeSet<String>,
-    pub payments: PaymentFeed,
+    /// How far 0.4.1 had read the account's payment feed. Read to migrate, never written.
+    #[serde(default, rename = "payments", skip_serializing)]
+    legacy_feed: Option<LegacyFeed>,
+}
+
+#[derive(Deserialize)]
+struct LegacyFeed {
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    next_index: u32,
 }
 impl Projects {
     pub fn add(&mut self, label: String, exact: Option<u32>) -> anyhow::Result<u32> {
@@ -22,7 +35,7 @@ impl Projects {
             s
         } else {
             let mut s = 0;
-            while self.used.contains(&s) {
+            while self.used.contains(&s) || self.payment_used(s) {
                 s += 1;
             }
             s
@@ -40,7 +53,7 @@ impl Projects {
             slot,
             label,
             paths: BTreeSet::new(),
-            payments: PaymentFeed::default(),
+            legacy_feed: None,
         });
         Ok(slot)
     }
@@ -94,23 +107,54 @@ impl Projects {
     pub fn own_paths(&self, slot: u32) -> anyhow::Result<Vec<String>> {
         Ok(self.project(slot)?.paths.iter().cloned().collect())
     }
-    /// The payment feed of the account at `slot`.
-    pub fn payments(&self, slot: u32) -> anyhow::Result<&PaymentFeed> {
-        Ok(&self.project(slot)?.payments)
+    /// Takes over a file of 0.4.1: accounts that had read a payment feed, and deleted
+    /// ones (of which nothing but the slot is left), count as registered.
+    pub fn migrate(&mut self) {
+        let mut registered = match self.payment_used.take() {
+            Some(set) => set,
+            None => self
+                .used
+                .iter()
+                .copied()
+                .filter(|slot| !self.visible.iter().any(|p| p.slot == *slot))
+                .collect(),
+        };
+        for project in &mut self.visible {
+            if let Some(feed) = project.legacy_feed.take()
+                && (!feed.source.is_empty() || feed.next_index > 0)
+            {
+                registered.insert(project.slot);
+            }
+        }
+        self.payment_used = Some(registered);
     }
-    /// The payment feed of the account at `slot`, to read and update.
-    pub fn payments_mut(&mut self, slot: u32) -> anyhow::Result<&mut PaymentFeed> {
-        Ok(&mut self.project_mut(slot)?.payments)
+    /// Whether the account's payment addresses count as registered.
+    pub fn payment_used(&self, slot: u32) -> bool {
+        self.payment_used
+            .as_ref()
+            .is_some_and(|s| s.contains(&slot))
+    }
+    pub fn set_payment_used(&mut self, slot: u32, used: bool) {
+        let set = self.payment_used.get_or_insert_default();
+        if used {
+            set.insert(slot);
+        } else {
+            set.remove(&slot);
+        }
+    }
+    /// The lowest slot no account ever had, for a fresh one.
+    pub fn next_unused(&self, taken: impl Fn(u32) -> bool) -> u32 {
+        (0..u32::MAX)
+            .find(|s| !self.used.contains(s) && !self.payment_used(*s) && !taken(*s))
+            .unwrap_or(0)
+    }
+    /// Whether the account at `slot` is on the list.
+    pub fn is_visible(&self, slot: u32) -> bool {
+        self.visible.iter().any(|p| p.slot == slot)
     }
     fn project(&self, slot: u32) -> anyhow::Result<&Project> {
         self.visible
             .iter()
-            .find(|p| p.slot == slot)
-            .ok_or_else(|| anyhow::anyhow!("unknown project"))
-    }
-    fn project_mut(&mut self, slot: u32) -> anyhow::Result<&mut Project> {
-        self.visible
-            .iter_mut()
             .find(|p| p.slot == slot)
             .ok_or_else(|| anyhow::anyhow!("unknown project"))
     }
@@ -133,23 +177,31 @@ mod tests {
         assert!(p.add("dup".into(), Some(0)).is_err());
     }
     #[test]
-    fn payment_addresses_are_never_stored_only_how_far_their_feed_was_read() {
-        let mut p = Projects::default();
-        p.add("A".into(), Some(3)).unwrap();
-        let root = crate::derivation::payment_root(3).unwrap();
-        let feed = p.payments_mut(3).unwrap();
-        feed.bind("https://api.example#shop");
-        let page = (0..200).fold(String::new(), |page, i| page + &format!("{root}/{i}\n"));
-        assert_eq!(
-            feed.apply("https://api.example#shop", &root, "all", &page, "c1".into())
-                .unwrap(),
-            200
+    fn a_file_of_0_4_1_keeps_its_accounts_and_counts_used_payment_roots() {
+        let stored = r#"{"used":[0,1,2,3],"visible":[
+            {"slot":0,"label":"Synced","paths":["m/44'/60'/0'/0/0"],
+             "payments":{"source":"https://api.example#shop","all_cursor":"c","confirmed_cursor":null,"next_index":4}},
+            {"slot":1,"label":"Fresh","paths":[],
+             "payments":{"source":"","all_cursor":null,"confirmed_cursor":null,"next_index":0}},
+            {"slot":3,"label":"Read","paths":[],
+             "payments":{"source":"","all_cursor":null,"confirmed_cursor":null,"next_index":9}}]}"#;
+        let mut p: Projects = serde_json::from_str(stored).unwrap();
+        p.migrate();
+        let used: Vec<bool> = (0..5).map(|s| p.payment_used(s)).collect();
+        // Slot 2 was deleted: nothing tells whether it was registered.
+        assert_eq!(used, [true, false, true, true, false]);
+        assert_eq!(p.visible.len(), 3);
+        assert_eq!(p.own_paths(0).unwrap(), ["m/44'/60'/0'/0/0"]);
+        let written = serde_json::to_string(&p).unwrap();
+        assert!(!written.contains("cursor"), "{written}");
+        let mut again: Projects = serde_json::from_str(&written).unwrap();
+        again.remove(1).unwrap();
+        again.migrate();
+        assert!(
+            !again.payment_used(1),
+            "a migrated file is not migrated again"
         );
-        assert!(p.visible[0].paths.is_empty());
-        let stored = serde_json::to_string(&p).unwrap();
-        assert!(!stored.contains(&format!("{root}/")), "{stored}");
-        assert_eq!(p.payments(3).unwrap().next_index(), 200);
-        assert!(p.payments(9).is_err());
+        assert_eq!(again.next_unused(|slot| slot == 4), 5);
     }
     #[test]
     fn a_send_spends_from_the_accounts_own_addresses_only() {

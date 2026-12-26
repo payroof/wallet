@@ -14,6 +14,9 @@ pub struct Candidate {
     pub address: String,
     /// Addresses known to have paid into it, if the feed knows.
     pub payers: Vec<String>,
+    /// The amount all of whose payers are listed. Below the balance, or none, the payers
+    /// are not checked, which is not the same as clean.
+    pub paid: Option<num_bigint::BigUint>,
 }
 
 /// A page in flight.
@@ -55,6 +58,7 @@ impl DerivedRange {
                 path: format!("{}/{}", self.root, self.next),
                 address: self.deriver.address(self.next)?,
                 payers: Vec::new(),
+                paid: None,
             });
             self.next += 1;
         }

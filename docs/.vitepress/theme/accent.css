@@ -1,0 +1,25 @@
+:root {
+  --vp-c-brand-1: #7a5200;
+  --vp-c-brand-2: #8f6100;
+  --vp-c-brand-3: #f2ab1d;
+  --vp-button-brand-text: #241700;
+  --vp-button-brand-hover-text: #241700;
+  --vp-button-brand-active-text: #241700;
+  --vp-button-brand-hover-bg: #ffbf3f;
+  --home-button-hover: #ffbf3f;
+  --vp-c-brand-soft: rgba(245, 181, 51, 0.17);
+  --lamp: #f2ab1d;
+}
+
+.dark {
+  --vp-c-bg: #10111f;
+  --vp-c-bg-alt: #0c0d18;
+  --vp-c-bg-elv: #191b2e;
+  --vp-c-bg-soft: #191b2e;
+  --vp-c-divider: #2b2e48;
+  --vp-c-gutter: #1c1e33;
+  --vp-c-brand-1: #ffcf70;
+  --vp-c-brand-2: #ffc14a;
+  --vp-c-brand-3: #f5b533;
+  --lamp: #ffc85c;
+}

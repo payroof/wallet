@@ -526,7 +526,7 @@ fn in_range(block: u64, start: u64, end: u64) -> anyhow::Result<u64> {
     Ok(block)
 }
 
-fn parse_logs(
+pub(crate) fn parse_logs(
     logs: &Value,
     tokens: &BTreeSet<String>,
     start: u64,

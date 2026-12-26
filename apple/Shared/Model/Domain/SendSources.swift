@@ -69,6 +69,8 @@ struct SendSource: Decodable, Sendable, Identifiable, Equatable {
   var decided: Bool
   var planned: Bool
   var skipped: String?
+  /// Whether its payers are known. Nil for the account's own addresses.
+  var payerChecked: Bool?
   var id: String { path }
   /// Reasons that matter: findings, not notes on checks that could not run.
   var findings: [SendReason] {
@@ -140,14 +142,6 @@ struct ScreeningEntry: Decodable, Sendable, Equatable, Identifiable {
   var kind: String
   var note: String
   var id: String { address }
-}
-
-/// What a project's holdings index says the payment addresses hold of one asset.
-struct HoldingTotal: Decodable, Sendable, Equatable {
-  var chain: ChainID
-  var asset: AssetID
-  var total: String
-  var addresses: String
 }
 
 /// An interrupted send found in the journal.

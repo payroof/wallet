@@ -5,23 +5,29 @@
 use super::{Wallet, WalletError, checked, local_development};
 use crate::derivation::KeyChain;
 use crate::ids::{AssetId, ChainId};
+use crate::payments::feed::KnownFeed;
 use crate::screening::{AddressList, Config, ListEdit};
+use crate::send::plan::Plan;
 use crate::send::run::{Journal, Run};
 use crate::send::source::{DerivedRange, Feed};
 use crate::send::view::Filter;
 use crate::send::{Edit, Engine, Open, Request, Settings, StepEdit};
 use crate::spending::Mode;
+use num_bigint::BigUint;
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
+use zeroize::Zeroizing;
 
 /// What the wallet keeps for sending: the user's settings and list, and the session.
 #[derive(Default)]
 pub(super) struct State {
-    settings: Settings,
-    list: AddressList,
+    pub(super) settings: Settings,
+    pub(super) list: AddressList,
     engine: Option<Engine>,
     run: Option<Run>,
+    /// A reviewed collection from deposit contracts, not yet confirmed.
+    sweep: Option<SweepDraft>,
     /// The user confirmed the plan the run carries out.
     confirmed: bool,
     /// An address of the wallet that no send ever draws on (`m/44'/60'/<slot>'/2/0`), the
@@ -34,9 +40,27 @@ impl State {
     pub(super) fn end(&mut self) {
         self.engine = None;
         self.run = None;
+        self.sweep = None;
         self.confirmed = false;
         self.probe = None;
     }
+
+    /// Keeps a collection's plan until the user decides.
+    pub(super) fn draft_sweep(&mut self, plan: Plan, priority: BigUint, endpoint: &str) {
+        self.end();
+        self.sweep = Some(SweepDraft {
+            plan,
+            priority,
+            endpoint: Zeroizing::new(endpoint.to_string()),
+        });
+    }
+}
+
+struct SweepDraft {
+    plan: Plan,
+    priority: BigUint,
+    /// Provider keys may be inside: wiped on drop.
+    endpoint: Zeroizing<String>,
 }
 
 /// What is stored between runs: the settings and the screening list.
@@ -45,14 +69,6 @@ impl State {
 struct Documents {
     settings: Settings,
     list: AddressList,
-}
-
-/// The Payroof project whose holdings index the session may use.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProjectRef {
-    origin: String,
-    project: String,
 }
 
 /// Prices of the coin and of the asset, in one currency.
@@ -72,8 +88,6 @@ struct OpenRequest {
     decimals: u8,
     slot: u32,
     #[serde(default)]
-    payroof: Option<ProjectRef>,
-    #[serde(default)]
     prices: Option<Prices>,
 }
 
@@ -82,6 +96,24 @@ struct OpenRequest {
 pub trait SendJournal: Send + Sync {
     /// Stores the state of the run; `false` when it could not be stored.
     fn record(&self, state_json: String) -> bool;
+}
+
+/// Adds to a plan how many of its payment sources have unchecked payers.
+fn count_unchecked(engine: &Engine, planned: &str) -> anyhow::Result<String> {
+    let mut planned: serde_json::Value = serde_json::from_str(planned)?;
+    if let Some(sources) = planned["plan"]["sources"].as_array() {
+        let count = sources
+            .iter()
+            .filter(|source| {
+                engine
+                    .found()
+                    .iter()
+                    .any(|f| source["path"] == f.path.as_str() && f.payer_checked() == Some(false))
+            })
+            .count();
+        planned["payer_unchecked"] = json!(count);
+    }
+    Ok(planned.to_string())
 }
 
 struct Bridge(Arc<dyn SendJournal>);
@@ -93,7 +125,7 @@ impl Journal for Bridge {
 }
 
 impl Wallet {
-    fn lock_inner(&self) -> anyhow::Result<std::sync::MutexGuard<'_, super::Inner>> {
+    pub(super) fn lock_inner(&self) -> anyhow::Result<std::sync::MutexGuard<'_, super::Inner>> {
         self.inner
             .lock()
             .map_err(|_| anyhow::anyhow!("state unavailable"))
@@ -134,28 +166,21 @@ impl Wallet {
         f(engine)
     }
 
-    /// The feed of the account's payment addresses: the project's holdings index when it
-    /// serves one, else the derived range read to its gap limit.
-    async fn payment_feed(
+    /// The feed of the account's payment addresses: the known paid addresses of its
+    /// project, or, for an account without one, the derived range read to its gap limit.
+    fn payment_feed(
         &self,
         request: &OpenRequest,
         root: &crate::watch_root::WatchRoot,
-    ) -> anyhow::Result<Box<dyn Feed>> {
-        if let Some(project) = &request.payroof {
-            let api = self.connected(&project.origin, &project.project)?;
-            if crate::payroof::holdings::totals(&api, &project.project)
-                .await?
-                .is_some()
-            {
-                return Ok(Box::new(crate::payroof::holdings::IndexFeed::new(
-                    self.connected(&project.origin, &project.project)?,
-                    &project.project,
-                    &request.asset,
-                    root,
-                )?));
-            }
-        }
-        Ok(Box::new(DerivedRange::new(root, 0)?))
+    ) -> anyhow::Result<(Box<dyn Feed>, &'static str)> {
+        let i = self.lock_inner()?;
+        Ok(match i.book.of_slot(request.slot) {
+            Some(project) if project.mode.is_some() => (
+                Box::new(KnownFeed::new(project, &request.chain, &request.asset)?),
+                "known",
+            ),
+            _ => (Box::new(DerivedRange::new(root, 0)?), "derived"),
+        })
     }
 }
 
@@ -241,34 +266,12 @@ impl Wallet {
         })())
     }
 
-    /// What the account's payment addresses hold, one total per asset, from the project's
-    /// holdings index: `{"assets": [{"chain", "asset", "total", "addresses", "height"}]}`.
-    /// `{"assets": null}` when the project serves no index to this device. The totals are
-    /// the index's: they are shown, never signed for.
-    pub fn holdings(&self, origin: String, project: String) -> Result<String, WalletError> {
-        checked((|| {
-            let api = self.connected(&origin, &project)?;
-            let totals = crate::runtime()?
-                .block_on(crate::payroof::holdings::totals(&api, &project))?
-                .map(|totals| {
-                    totals
-                        .into_iter()
-                        .map(|t| {
-                            json!({"chain": t.chain, "asset": t.asset, "total": t.total,
-                                   "addresses": t.addresses, "height": t.height})
-                        })
-                        .collect::<Vec<_>>()
-                });
-            Ok(json!({"assets": totals}).to_string())
-        })())
-    }
-
     /// Opens a send of one asset from one account. `request_json` is
-    /// `{"chain", "asset", "decimals", "slot", "payroof"?: {"origin", "project"},
-    /// "prices"?: {"coin", "asset"}}`. With a connected project that serves its holdings
-    /// index, the account's payment addresses are read from it; otherwise they are read
-    /// from the account's own derivation up to the gap limit. Returns `{"source":
-    /// "index"|"local"}`. Nothing is read from the chain beyond its identity.
+    /// `{"chain", "asset", "decimals", "slot", "prices"?: {"coin", "asset"}}`. For an
+    /// account with a project the payment addresses known to be paid are read (none for
+    /// deposit contracts, which `sweep_preview` collects); otherwise the account's own
+    /// derivation up to the gap limit. Returns `{"source": "known"|"derived"}`. Nothing
+    /// is read from the chain beyond its identity.
     pub fn send_open(
         &self,
         endpoint: String,
@@ -294,12 +297,7 @@ impl Wallet {
                 (i.send.settings.clone(), i.send.list.clone())
             };
             let runtime = crate::runtime()?;
-            let feed = runtime.block_on(self.payment_feed(&request, &root))?;
-            let source = if feed.largest_first() {
-                "index"
-            } else {
-                "local"
-            };
+            let (feed, source) = self.payment_feed(&request, &root)?;
             let engine = runtime.block_on(Engine::open(Open {
                 endpoint: endpoint.to_string(),
                 chain,
@@ -340,10 +338,13 @@ impl Wallet {
             }
             let mut engine = self.take_engine()?;
             let result = crate::runtime()?.block_on(engine.plan(&request));
-            let planned = result.and_then(|planned| planned.to_json());
+            let planned = result
+                .and_then(|planned| planned.to_json())
+                .and_then(|planned| count_unchecked(&engine, &planned));
             {
                 let mut i = self.lock_inner()?;
                 i.send.run = None;
+                i.send.sweep = None;
                 i.send.confirmed = false;
             }
             self.return_engine(engine);
@@ -412,6 +413,7 @@ impl Wallet {
             if !allow {
                 i.send.confirmed = false;
                 i.send.run = None;
+                i.send.sweep = None;
                 if let Some(engine) = &mut i.send.engine {
                     engine.discard();
                 }
@@ -419,12 +421,22 @@ impl Wallet {
             }
             // A resumed run is already in place: confirming it lets it go on.
             if i.send.run.is_none() {
-                let run = i
-                    .send
-                    .engine
-                    .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("no send in progress"))?
-                    .start()?;
+                let run = if let Some(draft) = &i.send.sweep {
+                    Run::new(
+                        draft.plan.clone(),
+                        draft.priority.clone(),
+                        None,
+                        &draft.endpoint,
+                        local_development(),
+                        i.send.settings.run_batch,
+                    )?
+                } else {
+                    i.send
+                        .engine
+                        .as_ref()
+                        .ok_or_else(|| anyhow::anyhow!("no send in progress"))?
+                        .start()?
+                };
                 i.send.run = Some(run);
             }
             i.send.confirmed = true;

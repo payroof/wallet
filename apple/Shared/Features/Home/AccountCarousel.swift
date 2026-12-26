@@ -88,7 +88,7 @@ struct AccountCarousel: View {
       Text("Funds stay on-chain. Add slot \(account.slot) later to restore it.")
     }
     .confirmationDialog(
-      "Disconnect \(disconnecting.flatMap { connection($0.slot)?.project } ?? "project")?",
+      "Disconnect \(disconnecting.flatMap { connection($0.slot)?.name } ?? "project")?",
       isPresented: Binding(
         get: { disconnecting != nil }, set: { if !$0 { disconnecting = nil } }),
       titleVisibility: .visible, presenting: disconnecting
@@ -219,13 +219,13 @@ struct AccountCarousel: View {
     makeCurrent(slot)
     project(slot)
   }
-  private func connection(_ slot: UInt32) -> PathConnection? {
-    model.state.settings.connections.first { $0.slot == slot }
+  private func connection(_ slot: UInt32) -> ProjectSummary? {
+    model.state.project(slot: slot).flatMap { $0.connected ? $0 : nil }
   }
   /// Forgets this device's access to the account's project.
   private func disconnect(_ slot: UInt32) {
     if let connection = connection(slot) {
-      model.run(.disconnect(connection.origin, connection.project))
+      model.run(.disconnect(connection.id))
     }
   }
   private func makeCurrent(_ slot: UInt32) {

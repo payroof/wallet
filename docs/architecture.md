@@ -1,3 +1,8 @@
+---
+title: Architecture
+description: The Rust core, the vault, the send engine and the safety boundaries of Payroof Wallet.
+---
+
 # Architecture
 
 Both Apple hosts compile `apple/Shared/` directly: one implementation of the domain
@@ -84,8 +89,9 @@ derivation (`derivation`, `watch_root`), the vault (`vault`, `secret`), RPC read
 sources and gas payers, `source` for feeds of payment addresses, `run` for confirmed steps in
 journaled rounds, `capability`, `eip712` and `abi` for what a token supports and its typed
 signatures, and `spending` for transaction
-signing), the Payroof API client
-(`api`, `holdings`, `pairing`, `recovery`), the path feed position (`path_source`), the Stor client (`stor`) and the UniFFI surface (`ffi`). Each
+signing), deposit contracts (`create2`), project payments (`payments`: `view` verification, address runs,
+balance `check`, `payers`, `sweep`, `export`), the Payroof API client (`api`, `connect`,
+`pairing`, `recovery`), the Stor client (`stor`) and the UniFFI surface (`ffi`). Each
 blocking FFI call runs its network work on its own single-threaded runtime on the
 calling background thread, after reading what it needs under the wallet's lock and
 releasing it, so calls proceed in parallel and the lock is never held across a request.
@@ -97,8 +103,8 @@ Associated Domains.
 
 One engine, `send::Engine`, serves every send. `send_open` starts a session for an asset on
 one account; the account's own paths come from Rust's own project list (never from the
-host), its payment addresses from a `Feed`: the Payroof holdings index (`IndexFeed`, largest
-balance first, keyset pages) or a derived range read to a gap limit. `send_plan` reads as
+host), its payment addresses from a `Feed`: the known paid addresses of its project
+(`KnownFeed`, largest cached balance first) or a derived range read to a gap limit. `send_plan` reads as
 many payment addresses as the amount needs (all of them, up to a cap, for Max), reads every
 balance from the chain again, screens it, has the chain simulate each transfer, and builds
 the plan (`send::plan`, pure) or answers with a structured problem. Largest balances go
@@ -130,6 +136,7 @@ draws.
 | `http`, `rpc`, `balance`, `networks`, `providers`, `history`, `price` | untrusted network access, JSON-RPC (single and batched), balances, activity |
 | `spending`, `send` | signing (EIP-155 and EIP-1559), the send engine: sources, plan, run, view |
 | `screening`, `amount` | screening, exact amounts |
+| `create2`, `payments` | deposit addresses, verified project data, balances, payers, collecting |
 | `payroof` (feature `payroof`) | API client, pairing, recovery key, Stor |
 | `ffi` (feature `ffi`) | UniFFI surface for the apps |
 
@@ -169,9 +176,10 @@ DEK, private keys, or Access Tokens.
   fragments, queries, encoded/normalized paths and extra segments are rejected.
 - Review the exact API origin, Project, permissions and expiry before allowing.
   Requester names are unverified labels, not merchant identity proofs.
-- API path feeds are public-address discovery, not balance or spending authority.
-  Every path of a feed must be a child of the locally derived payment root, and only the
-  feed's position is stored, never the addresses.
+- The API's address list is public-address discovery, not balance or spending authority. It
+  holds indexes only; every address is derived locally, and `payments.json` stores public
+  data only.
+- A project view is checked against the recovery words before it is used.
 - Atomic amounts and signing inputs remain exact. Display/USD estimates never
   drive transaction amounts. RPC network identity is checked before use.
 

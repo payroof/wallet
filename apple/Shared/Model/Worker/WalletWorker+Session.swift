@@ -5,8 +5,8 @@ import Foundation
 extension WalletWorker {
   /// Reads the stored wallet, if any. An existing vault is never replaced or rewritten
   /// here. Only settings from another version of the app start over from the defaults.
-  func load() throws -> Outcome {
-    storage = try VaultStorage()
+  func load(from directory: URL? = nil) throws -> Outcome {
+    storage = try directory.map { try VaultStorage(directory: $0) } ?? VaultStorage()
     let accounts = try storage?.readChecked("projects.json")
     let stored = try storage?.readChecked("settings.json")
     guard let vault = try storage?.readChecked("vault.json") else {
@@ -16,9 +16,16 @@ extension WalletWorker {
     }
     guard let accounts, let stored else { throw CocoaError(.coderInvalidValue) }
     let loaded = try Wallet.load(vaultJson: vault, publicJson: accounts)
+    // A damaged file fails the load: saving over it would lose the projects' data.
+    try loaded.paymentsLoad(paymentsJson: try storage?.readChecked("payments.json") ?? "")
+    let legacy = try adoptLegacy(loaded, settings: stored)
     var outcome = Outcome()
     if let current = try? LocalSettingsCodec.decode(Data(stored.utf8)) {
       snapshot.settings = current
+      if legacy {
+        dropPaymentRootBalances()
+        try storage?.write("settings.json", encode(snapshot.settings))
+      }
       if LocalDevelopment.enabled, let defaults = try? defaults(),
         snapshot.settings.adoptDevelopmentAssets(from: defaults)
       {
@@ -47,6 +54,29 @@ extension WalletWorker {
     try? loaded.sendLoad(documentJson: try storage?.readChecked("send.json") ?? "")
     wallet = loaded
     return outcome
+  }
+
+  /// Settings written by 0.4.1 name the accounts that were connected to a server. The
+  /// core notes them as used, and that is stored before the settings are ever written
+  /// without them. True for such settings.
+  private func adoptLegacy(_ wallet: Wallet, settings: String) throws -> Bool {
+    guard
+      let object = try? JSONSerialization.jsonObject(with: Data(settings.utf8)) as? [String: Any],
+      object["connections"] != nil
+    else { return false }
+    if try wallet.adoptLegacySettings(settingsJson: settings) {
+      try storage?.write("projects.json", wallet.publicJson())
+    }
+    return true
+  }
+
+  /// 0.4.1 cached a project's total under the payment root `m/44'/60'/<slot>'/1`. The
+  /// projects now keep their own balances.
+  private func dropPaymentRootBalances() {
+    for key in snapshot.settings.balances.keys {
+      let parts = key.prefix { $0 != "#" }.split(separator: "/")
+      if parts.count == 5, parts[4] == "1" { snapshot.settings.balances[key] = nil }
+    }
   }
 
   /// A new wallet from recovery words: unlocked, with one account and its first address.
@@ -139,6 +169,8 @@ extension WalletWorker {
     snapshot.accessProject = ""
     snapshot.grants = []
     snapshot.grantsConnection = ""
+    snapshot.paymentProjects = []
+    snapshot.projectTotals = [:]
     return Outcome()
   }
 

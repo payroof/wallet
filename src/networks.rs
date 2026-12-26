@@ -20,6 +20,31 @@ pub fn validate_rpc(raw: &str, development: bool) -> anyhow::Result<()> {
     );
     Ok(())
 }
+/// The canonical form of an API origin: HTTPS, or loopback HTTP in development.
+pub fn api_origin(raw: &str, development: bool) -> anyhow::Result<String> {
+    anyhow::ensure!(
+        raw.trim() == raw
+            && !raw.contains('\\')
+            && raw.split_once("://").is_some_and(|(_, rest)| rest
+                .split_once('/')
+                .is_none_or(|(_, path)| path.is_empty())),
+        "expected canonical origin"
+    );
+    let u = url::Url::parse(raw)?;
+    anyhow::ensure!(
+        u.username().is_empty()
+            && u.password().is_none()
+            && u.query().is_none()
+            && u.fragment().is_none()
+            && u.path() == "/",
+        "expected origin"
+    );
+    anyhow::ensure!(
+        u.scheme() == "https" || (development && u.scheme() == "http" && development_http_host(&u)),
+        "HTTPS required"
+    );
+    Ok(u.origin().ascii_serialization())
+}
 #[cfg(test)]
 mod tests {
     #[test]

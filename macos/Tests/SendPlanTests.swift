@@ -23,7 +23,7 @@ final class SendPlanTests: XCTestCase {
 
   private func plan() throws -> SendPlan {
     guard
-      case .plan(let plan, _) = try JSONDecoder().decode(
+      case .plan(let plan, _, _) = try JSONDecoder().decode(
         SendPlanResponse.self, from: Data(Self.json.utf8))
     else { throw CocoaError(.coderInvalidValue) }
     return plan
@@ -42,7 +42,7 @@ final class SendPlanTests: XCTestCase {
     XCTAssertEqual(plan.heldBack, 1)
     XCTAssertEqual(plan.skipped[0].text, "Held back by screening")
     guard
-      case .plan(_, let more) = try JSONDecoder().decode(
+      case .plan(_, let more, _) = try JSONDecoder().decode(
         SendPlanResponse.self, from: Data(Self.json.utf8))
     else { throw CocoaError(.coderInvalidValue) }
     XCTAssertTrue(more)

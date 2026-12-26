@@ -1,95 +1,85 @@
+---
+title: Payroof client
+description: How the Wallet connects an account to a Payroof server and verifies what the server says.
+---
+
 # Payroof API client contract
 
-All authenticated requests use an origin-pinned `Authorization: Bearer …`.
-Redirects and ambient HTTP proxies are disabled.
+All authenticated requests use an origin-pinned `Authorization: Bearer …`. Redirects and
+ambient HTTP proxies are disabled. The full contract is the Payroof API's
+[HTTP reference](https://github.com/payroof/payroof/blob/main/docs/http-api.md); the deposit
+contracts are in [contracts.md](https://github.com/payroof/payroof/blob/main/docs/contracts.md).
 
-| Resource | Method · route |
+| Resource | Method and route |
 |---|---|
 | Proof | `GET /v1/altcha?purpose=project` (also `pairing`, `recovery`) |
 | Project | `POST /v1/projects` · `GET /v1/projects/{project}` |
-| Reference | `PUT /v1/projects/{project}/references/{reference}` (empty body, allocate/read) |
-| Paths | `GET /v1/projects/{project}/paths?scope=confirmed&limit=200` |
-| Access | `GET /v1/projects/{project}/access` (live only) · `DELETE …/access/{acc_…}` (204) |
+| Reference | `PUT /v1/projects/{project}/references/{reference}` |
+| Addresses | `GET /v1/projects/{project}/addresses?cursor=` |
+| Access | `GET /v1/projects/{project}/access` · `POST` · `DELETE …/access/{acc_…}` |
 | Webhooks | `GET/POST /v1/projects/{project}/webhooks` · `DELETE …/webhooks/{id}` |
-| Pairing URL | `GET /v1/pairings/{id}` metadata · **bodyless** `PUT` approval |
-| Pairing retrieval | Requester `POST /v1/pairings/{id}/token` with its poll secret |
+| Pairing | `GET /v1/pairings/{id}` · bodyless `PUT` approval · `POST …/token` |
 | Recovery | `POST /v1/recovery` begin · `PUT /v1/recovery/{id}` complete |
 
-Tokens carry up to five permissions: **`references`, `paths`, `webhooks`, `access`, `holdings`**.
-The API does not list payments. The wallet finds them itself. Approval infers the Project from the Wallet bearer.
-Dismissing a request is local. Approval requires explicit user confirmation.
+Tokens carry up to four permissions: **`references`, `addresses`, `webhooks`, `access`**.
+Approval of a pairing infers the project from the wallet's bearer token; it needs explicit
+confirmation. Dismissing a request is local. Project names are labels: the wallet identifies
+a project by the server origin and the project id.
 
-Registration body (replace placeholders with locally derived public values and
-a solved ALTCHA payload):
+## Connecting an account
 
-```json
-{
-  "project": "my-project",
-  "recovery_key": {"algorithm": "ed25519", "public_key": "<base64url public key>"},
-  "watch_roots": [{"family": "eip155", "path": "m/44'/60'/0'/1", "key": {"algorithm": "bip32-secp256k1", "public_key": "<base64url SEC1 key>", "chain_code": "<base64url chain code>"}}],
-  "altcha": {"challenge": "<challenge object>", "solution": "<solution object>"}
-}
-```
+`connect_project` takes the origin, a name, the account, the mode (`bip32` or `create2`), an
+invite code if the server wants one, and every enabled network with its watched assets.
 
-Recovery begins with the same `recovery_key` object and an ALTCHA payload for
-`recovery`. The key alone selects its one Project. It returns `id`, `challenge`,
-`expires_in`. Wallet signs the origin/challenge-bound message locally and completes
-with:
+1. **Recovery first.** The account's recovery key (Ed25519, independent of spending keys) owns
+   at most one project. If the server knows it, a new token is issued and the project's view
+   is read. The private key never leaves the wallet.
+2. **An account that ever had a project never gets a second one**, so that old addresses are
+   never handed out again. It is marked used in `projects.json` before the registration
+   request is sent; a definite refusal (4xx) takes the mark back.
+3. **An unused account is probed** on every enabled network before registration: the first 100
+   payment or deposit addresses must have no balance, nonce or code. A trace, or a probe that
+   cannot finish, means no registration.
+4. A registration sends the recovery key and either the account's public watch root
+   (`m/44'/60'/{account}'/1`) or the namespace and merchant of its deposit contracts.
 
-```json
-{"signature":"<base64url signature>","name":"Recovered wallet"}
-```
+The namespace is `HMAC-SHA256(recovery entropy of the account, "payroof.namespace.v1")`; the
+merchant is `m/44'/60'/{account}'/0/0`.
 
-**Recovery Key** is an independent recovery identity, not a spending key.
-Only its `algorithm` and `public_key` leave Wallet. Its private part stays local.
-Recover with the same mnemonic, passphrase and Project slot. The signature binds
-the challenge to its API origin. The challenge binds the Project, whose name the
-completion returns. Connect registers first and recovers when the API answers `409`
-(the account already has a Project), so one action covers both.
+## The project view is verified
+
+The server's view is used only when it matches what the recovery words derive: watch root
+path and fingerprint, or namespace and merchant; the factory address, init code hash, fee
+recipient and rate (at most 500 basis points) of every terms range; ranges in order, stored
+ranges unchanged; the next address index never smaller. A wrong view blocks the project with
+a reason and stores nothing. A new deposit contract project with fee terms is not verified
+until the chain was asked about its first addresses; `project_refresh` asks again until it
+was answered, and until then the project is not used. A range with another fee than the one before it is marked
+unacknowledged until the owner accepts it.
+
+## Addresses, balances and payers
+
+The address list names the (chain, index) pairs that were paid. `project_sync` reads one page
+and keeps the cursor; a cursor the server refuses (`invalid_cursor`) restarts the list from
+its beginning, once. The list is a shortcut, not the truth: `check_start` and `check_step`
+read balances from the chain, either of the known addresses or of every index below the next
+address index. `check_step(origin, id, kind, endpoints_json)` takes `"known"` or `"all"`: the
+two passes are kept apart, so a refresh never discards a stopped full
+check. A read the node does not answer is retried; a balance that can never be read (the
+token reverts or answers something else) is passed, counted as unreadable and marks the
+total as incomplete, never as zero. `payers_step` finds who paid each address (see [send.md](send.md#screening)).
+`export_project` and `import_project` carry a project's public data to another device that
+holds the same recovery words, with no server involved.
 
 ## Stor stores
 
 `stor_info(stor)` asks a Stor server what a new store needs: the account a sheet is
-shared with and the stores' address pattern. `create_store(origin, project, stor,
+shared with and the stores' address pattern. `create_store(origin, id, stor,
 subdomain, sheet)` creates the store for a connected project in one request. The core issues a credential named `Stor <subdomain>`
-with `references`, `paths` and `webhooks` only, solves Stor's `store` proof of work, and
+with `references` and `webhooks` only, solves Stor's `store` proof of work, and
 posts `{"subdomain","source","payments":{"url":"<origin>/v1/projects/<project>","key"},"altcha"}`
 to that server. The default configuration's `storOrigin` (the local stack's `:8081` in
 local development) is only the suggestion the app fills in. It returns `{"url"}`, or
 Stor's refusal as `{"error":code}`, in which case the credential is revoked again.
 
 The full contract is the Payroof API's [HTTP reference](https://github.com/payroof/payroof/blob/main/docs/http-api.md).
-
-## Holdings
-
-Payroof 0.6.0 indexes what a project's payment addresses hold. A wallet with millions of
-payment addresses shows one total per asset and finds the few addresses that hold something
-without asking the chain about every one. Permission `holdings` (the wallet's own credential
-has it; a credential created for another device may be given it).
-
-* `GET /v1/projects/{project}/holdings` returns `{"assets":[{"chain","asset","total",
-  "addresses","height"}]}`, one aggregate per asset (O(assets)). The Home balance adds it to
-  the account's own addresses.
-* `GET /v1/projects/{project}/holdings/{asset}/addresses?limit=<1..1000>&cursor=` returns
-  `{"items":[{"address","index","reference","balance","approximate","payers"}],"next"}`,
-  addresses with a positive balance, largest first, keyset-paged. The asset ID contains `/`
-  and is sent as one escaped path segment. `payers` are the distinct payers of confirmed
-  incoming transfers (at most 8, most recent first): screening reads them.
-
-The index is an index, never the source of truth: only confirmed movements change it, and it
-may be behind or approximate. The wallet derives each address itself from `index` (a row whose
-address does not match is dropped), reads its balance from the chain before planning, and
-simulates every transfer before signing. A send reads pages only as far as it needs and keeps
-at most `max_sources` addresses. A server without the index, or a credential without the
-permission (HTTP 401, 403 or 404), makes the send fall back to a derived range read to a gap
-limit; any other failure is an error, so a network problem never means fewer funds are read.
-
-## Payment addresses are not stored
-
-`sync(origin, project, slot, scope)` reads one page of the project's path feed, checks that
-every line is an exact child of the account's payment root and keeps only how far the feed was
-read: its cursors and one past the highest index seen (`next_index`), a few bytes per account
-whatever the number of addresses. Addresses are derived from the watch key when they are
-needed (`send::source::DerivedRange`), so nothing grows with the project. A send spends from
-the account's own addresses and its payment addresses, read through the holdings index or the
-derived range, as many as it needs.

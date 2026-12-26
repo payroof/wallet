@@ -1,3 +1,8 @@
+---
+title: Features
+description: 'What Payroof Wallet does on macOS and iOS: accounts, sending, portfolio, activity, projects and collecting.'
+---
+
 # Features
 
 A self-custody EVM wallet for macOS and iOS. Keys are generated, encrypted and used
@@ -13,9 +18,9 @@ Recovery words ──▶ encrypted local vault ──▶ local signing ──▶
 
 - **Accounts and addresses**: BIP-39 recovery words, BIP-44 accounts
   (`m/44'/60'/{account}'/0/{index}`), new, exact-index or exact-path addresses. A
-  Payroof project's payment addresses have their own branch,
-  `m/44'/60'/{account}'/1/{index}`, so money sent to the account's own addresses is
-  never taken for a customer's payment.
+  Payroof project's payment addresses are apart from them: regular addresses on their own
+  branch (`m/44'/60'/{account}'/1/{index}`), or deposit contracts computed on the device,
+  so money sent to the account's own addresses is never taken for a customer's payment.
 - **Send and receive**: one Send for everything. Pick an asset (with the account's total
   balance, own and payment addresses together), an amount or Max, and a recipient; one review
   says what you send, what the network fee is and how many transfers it takes. The wallet
@@ -26,9 +31,10 @@ Recovery words ──▶ encrypted local vault ──▶ local signing ──▶
   [send.md](send.md).
 - **Your configuration**: networks, RPC endpoints (the others are fallbacks),
   tokens, block explorers and USD price sources are ordinary, editable settings.
-- **Portfolio**: balances per address, read from the chain, and the payment addresses'
-  total from the project's holdings index. One number per asset, one USD total from the
-  price sources you configure.
+- **Portfolio**: balances per address, read from the chain, plus what the payment
+  addresses hold, with its age and what it may be missing. A balance that can't be read
+  is never shown as zero. One number per asset, one USD total from the price sources you
+  configure.
 - **Activity**: incoming and outgoing transfers of your own addresses and assets, found
   on the device from the chain (optional provider keys or the RPC). The API
   never lists payments.
@@ -37,9 +43,15 @@ Recovery words ──▶ encrypted local vault ──▶ local signing ──▶
   the provider before it is saved. Built-in keys serve the main networks until you add
   your own.
 - **Project** (Payroof API): connect each account to one project (recovered
-  automatically when the account already has one), create its Stor stores (any
-  number, each from its own Google Sheet), find its addresses, approve and revoke
-  integrations through pairing.
+  automatically when the account already has one), with regular addresses or deposit
+  contracts and an invite code where the server asks for one. The wallet verifies what
+  the server says, warns about a changed fee, reads paid addresses, checks every address
+  on the chain, exports and imports the payment data, creates Stor stores (any number,
+  each from its own Google Sheet), and approves and revokes integrations.
+- **Collect** (deposit contracts): pick a network and asset, see what arrives according to
+  the network's simulation, the fee, the maximum gas and every address left out and why,
+  then confirm. A payer that wasn't checked is shown as "Not checked". An interrupted
+  collection resumes.
 - **Security**: Argon2id-wrapped vault, six-digit PIN or passcode, optional Face ID
   / Touch ID, auto-lock. Recovery words are shown again only with the PIN (Security), to copy (the clipboard clears in a minute), save to a file or show as a
   QR code. Opening a wallet can scan that QR code on another device.

@@ -37,6 +37,14 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
   var issuedToken = ""
   /// The project URL issued with a store's key, for the same view. Cleared on lock.
   var issuedStoreURL = ""
+  /// An export document the view asked for, to be saved. Cleared on lock.
+  var exportedPayments: String?
+  /// Why the last connect was refused (the server's code), until the next one.
+  var refusedRegistration: String?
+  /// A collection to start, asked for from a project or a balance.
+  var collectIntent: CollectIntent?
+  /// The project whose full check is running.
+  private(set) var checkingProject: String?
   /// The most the current account can send of an asset, from Max or from a review that
   /// asked for more. Send offers it. Cleared on lock and when it no longer applies.
   var sendLimit: SendLimit?
@@ -87,6 +95,7 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
   /// Increments on lock: results of work started before it are dropped.
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var refreshRun: Task<Void, Never>?
+  @ObservationIgnored private var checkRun: Task<Void, Never>?
   @ObservationIgnored private var transferWatch: Task<Void, Never>?
   @ObservationIgnored private var idleTask: Task<Void, Never>?
   @ObservationIgnored private var authenticating = false
@@ -104,9 +113,8 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
   // MARK: Current account
 
   var currentAccount: ProjectCard? { state.projects.first { $0.slot == account } }
-  /// The current account's project connection, if it has one.
-  var connection: PathConnection? { state.settings.connections.first { $0.slot == account } }
-  var connected: Bool { connection != nil }
+  /// The current account's project, connected to its server or only known.
+  var project: ProjectSummary? { state.project(slot: account) }
   /// An account's accent color. Copper until a valid one is stored.
   func accent(for slot: UInt32) -> WalletAccent { session.accent(for: slot) }
 
@@ -137,7 +145,8 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
     switch command {
     case .load: loadState = .loading
     case .deviceUnlock, .enableDeviceUnlock: authenticating = true
-    case .plan: progress = nil
+    case .plan, .collect: progress = nil
+    case .connect: refusedRegistration = nil
     case .confirmPlan(false):
       progress = nil
       interrupted = false
@@ -165,12 +174,24 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
         if let token = result.token { issuedToken = token }
         if let url = result.storeURL { issuedStoreURL = url }
         if let limit = result.maximum { sendLimit = limit }
+        if let export = result.export { exportedPayments = export }
         if case .load = command { loadState = .ready }
         if !result.notice.isEmpty {
           feedback = WalletFeedback(
             message: result.notice, kind: result.warning ? .warning : .success)
         }
-        onSuccess?()
+        // A preview that turned into a refusal is explained where the choice is made.
+        if case .collect(let selection) = command, state.sweepRefusal != nil,
+          collectIntent == nil
+        {
+          collectIntent = CollectIntent(project: selection.project, asset: selection.asset)
+        }
+        // A refused registration is not a success: the view stays to ask for more.
+        if let refusal = result.refusal {
+          refusedRegistration = refusal
+        } else if state.sweepRefusal == nil || command.operation != .send {
+          onSuccess?()
+        }
       } catch {
         guard generation == ticket else { return }
         failed(command, error)
@@ -207,9 +228,11 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
       loadState = .failed
     case .assetVisible(let id, let visible):
       setHidden(id, visible)
-    case .plan, .confirmPlan:
+    case .plan, .confirmPlan, .collect:
       state.plan = nil
+      state.sweep = nil
       state.planMore = false
+      state.planPayerUnchecked = 0
       state.planEndpoint = nil
       state.planAsset = nil
       progress = nil
@@ -346,10 +369,10 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
             return true
           }
         }
-        for id in plan.connections {
+        for id in plan.projects {
           group.addTask {
             guard await self.current(ticket) else { return true }
-            let (snapshot, read) = await worker.refreshAddresses(id, report: report)
+            let (snapshot, read) = await worker.refreshPayments(id, report: report)
             await self.take(snapshot, ticket)
             report.finished()
             return read
@@ -451,7 +474,8 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
   func send() {
     guard canRun(.send), let plan = state.plan else { return }
     let slot = WalletWorker.slot(ofPath: plan.steps.first?.payerPath ?? "") ?? account
-    let more = state.planMore
+    let more = state.planMore || state.sweep?.preview.more == true
+    let collecting = plan.isSweep
     running.insert(.send)
     feedback = nil
     interrupted = false
@@ -476,11 +500,23 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
         progress = nil
         resuming = false
         pendingSend = nil
-        let hashes = last.steps.compactMap(\.hash)
-        submission = TransferSubmission(
-          slot: slot, chain: plan.network, asset: plan.asset, amount: plan.amount,
-          recipient: plan.recipient, transactions: hashes, date: Date())
-        if last.failed == 0 {
+        if !collecting {
+          submission = TransferSubmission(
+            slot: slot, chain: plan.network, asset: plan.asset, amount: plan.amount,
+            recipient: plan.recipient, transactions: last.steps.compactMap(\.hash), date: Date())
+        }
+        if collecting {
+          feedback =
+            last.failed > 0
+            ? WalletFeedback(
+              message:
+                "Some addresses weren't collected and nothing was lost: collect again to retry them.",
+              kind: .warning)
+            : WalletFeedback(
+              message: more
+                ? "Payments collected. More are waiting: collect again."
+                : "Payments collected.", kind: .success)
+        } else if last.failed == 0 {
           feedback = WalletFeedback(
             message: more
               ? "Transfer sent. More payments are waiting: send again to move the rest."
@@ -500,6 +536,50 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
       }
     }
   }
+
+  // MARK: Full check
+
+  /// Reads every payment address of a project, portion by portion, until it is done or
+  /// cancelled. Its position is saved, so it can be continued later. It never holds up
+  /// the idle lock, which stops it.
+  func check(_ id: String, restart: Bool, limit: UInt32? = nil) {
+    guard state.unlocked, !locking, checkRun == nil else { return }
+    let ticket = generation
+    checkingProject = id
+    feedback = nil
+    checkRun = Task {
+      defer {
+        checkRun = nil
+        checkingProject = nil
+      }
+      await networkReady()
+      var command: WalletCommand = restart ? .startCheck(id, limit) : .checkStep(id)
+      var done: UInt64?
+      var stalled = 0
+      do {
+        while !Task.isCancelled, generation == ticket {
+          let result = try await worker.perform(command)
+          guard generation == ticket else { return }
+          apply(result.snapshot)
+          command = .checkStep(id)
+          guard let progress = state.project(id: id)?.check, !progress.finished else { break }
+          stalled = progress.done == done && !progress.errors.isEmpty ? stalled + 1 : 0
+          done = progress.done
+          if stalled > 3 {
+            feedback = WalletFeedback(
+              message: "A network doesn't answer. Continue the check later.", kind: .warning)
+            break
+          }
+        }
+      } catch {
+        guard generation == ticket else { return }
+        failed(command, error)
+      }
+    }
+  }
+
+  /// Stops after the portion being read. What was read stays.
+  func cancelCheck() { checkRun?.cancel() }
 
   /// Reads the journal: whether a send was interrupted and can be picked up.
   func checkPending() {
@@ -546,6 +626,7 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
     refreshingSlot = nil
     transferWatch?.cancel()
     transferWatch = nil
+    checkRun?.cancel()
     if Self.presenting {
       closingSession = true
       Task {
@@ -558,6 +639,10 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
     state.address = nil
     state.plan = nil
     state.planMore = false
+    state.sweep = nil
+    state.sweepRefusal = nil
+    state.paymentProjects = []
+    state.projectTotals = [:]
     state.access = nil
     state.planEndpoint = nil
     state.planAsset = nil
@@ -570,6 +655,9 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
     issuedToken = ""
     issuedStoreURL = ""
     sendLimit = nil
+    exportedPayments = nil
+    refusedRegistration = nil
+    collectIntent = nil
     submission = nil
     feedback = nil
     locking = true
@@ -663,19 +751,20 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
       return
     }
     let origin = LocalDevelopment.origin(link)
-    let connections = state.settings.connections.filter { $0.origin == origin }
+    let projects = state.paymentProjects.filter { $0.origin == origin && $0.connected }
     // Access is granted to a project on this API. Without one there is nothing to
     // review, so say what to set up instead of opening a request that can't be approved.
-    guard !connections.isEmpty else {
+    guard !projects.isEmpty else {
       let host = origin.flatMap { URL(string: $0)?.host } ?? "this server"
       feedback = WalletFeedback(
         message: "Connect a project on \(host) first, in Project.",
         kind: .error)
       return
     }
-    let selected =
-      connections.first { $0.project == project }?.project ?? connections.first?.project ?? ""
-    run(.pairing(link, selected, false))
+    guard let selected = projects.first(where: { $0.id == project }) ?? projects.first else {
+      return
+    }
+    run(.pairing(link, selected.id, false))
   }
   private func resumePairing() {
     guard

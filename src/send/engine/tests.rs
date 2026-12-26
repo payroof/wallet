@@ -36,6 +36,7 @@ fn candidate(index: usize, payers: &[&str]) -> Candidate {
         path,
         address,
         payers: payers.iter().map(|p| (*p).to_string()).collect(),
+        paid: None,
     }
 }
 

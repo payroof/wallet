@@ -8,6 +8,8 @@ struct HoldingDetailSheet: View {
   let group: HoldingGroup
   let account: ProjectCard?
   let send: (WalletAsset, String?) -> Void
+  /// Collect from the deposit contracts of a project.
+  let collect: (String, WalletAsset) -> Void
   let done: () -> Void
   var body: some View {
     WalletSheet(
@@ -60,6 +62,9 @@ struct HoldingDetailSheet: View {
               }
             }
           }
+          if let payments = holding.payments {
+            paymentRow(holding.asset, payments)
+          }
           HStack {
             if let checked = holding.checked {
               Text("Checked \(WalletFreshness.relative(checked))")
@@ -82,6 +87,36 @@ struct HoldingDetailSheet: View {
     }
     .walletModal(width: 480)
     .privacySensitive()
+  }
+  /// What the project's payment addresses hold, with its age and what it may miss.
+  private func paymentRow(_ asset: WalletAsset, _ payments: PaymentHolding) -> some View {
+    let total = payments.total
+    return WalletCard(padding: 12) {
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 8) {
+          Text(payments.collect ? "In deposit contracts" : "At payment addresses")
+            .font(.callout.weight(.medium))
+          Spacer(minLength: 8)
+          Text(value(total.total, asset)).font(.callout).monospacedDigit().lineLimit(1)
+            .minimumScaleFactor(0.6).textSelection(.enabled).help(exact(total.total, asset))
+          if payments.collect {
+            WalletAction(
+              title: "Collect", icon: "tray.and.arrow.down", role: .tertiary, expand: false
+            ) {
+              collect(payments.project, asset)
+            }
+          }
+        }
+        if let checked = total.checked {
+          Text(
+            "Checked \(WalletFreshness.relative(checked))"
+              + (total.caveat.map { " · " + $0 } ?? "")
+          )
+          .font(.caption)
+          .foregroundStyle(total.caveat == nil ? WalletTheme.muted : WalletTheme.warning)
+        }
+      }
+    }
   }
   private func value(_ atomic: String, _ asset: WalletAsset) -> String {
     ExactAmount.short(atomic, decimals: asset.decimals) + " " + asset.symbol

@@ -25,10 +25,6 @@ extension WalletWorker {
   }
 
   private struct OpenRequest: Encodable {
-    struct Project: Encodable {
-      var origin: String
-      var project: String
-    }
     struct Prices: Encodable {
       var coin: String
       var asset: String
@@ -37,7 +33,6 @@ extension WalletWorker {
     var asset: AssetID
     var decimals: Int
     var slot: UInt32
-    var payroof: Project?
     var prices: Prices?
   }
 
@@ -63,13 +58,13 @@ extension WalletWorker {
     }
     let key = SendKey(slot: slot, asset: asset.id, endpoint: endpoint)
     if sendKey == key { return asset }
-    let connection = snapshot.settings.connections.first { $0.slot == slot }
+    // Look for who paid the payment addresses before screening them.
+    await checkPayers(slot: slot, asset: asset, endpoint: endpoint)
     let coin = snapshot.nativeAsset(asset.chain).flatMap { snapshot.settings.prices[$0.id]?.usd }
     let price = snapshot.settings.prices[asset.id]?.usd
     let request = try encode(
       OpenRequest(
         chain: asset.chain, asset: asset.id, decimals: asset.decimals, slot: slot,
-        payroof: connection.map { .init(origin: $0.origin, project: $0.project) },
         prices: coin.flatMap { coin in price.map { .init(coin: coin, asset: $0) } }))
     let legacy = network.transactionMode.isLegacy
     sendKey = nil
@@ -78,6 +73,28 @@ extension WalletWorker {
     }
     sendKey = key
     return asset
+  }
+
+  /// A few bounded parts of the payer search of the account's payment addresses. What is
+  /// left stays "Not checked".
+  private func checkPayers(slot: UInt32, asset: WalletAsset, endpoint: String) async {
+    struct Request: Encodable {
+      var chain: ChainID
+      var endpoint: String
+      var asset: AssetID
+    }
+    struct Scan: Decodable { var finished: Bool }
+    guard let wallet, let project = snapshot.project(slot: slot), project.mode == .bip32,
+      project.known > 0,
+      let request = try? encode(Request(chain: asset.chain, endpoint: endpoint, asset: asset.id))
+    else { return }
+    for _ in 0..<5 {
+      let json = try? await background {
+        try wallet.payersStep(origin: project.origin, id: project.projectID, requestJson: request)
+      }
+      guard let json, (try? decode(Scan.self, json))?.finished == false else { break }
+    }
+    try? savePayments()
   }
 
   private func planJSON(
@@ -111,7 +128,7 @@ extension WalletWorker {
     let json = try await background { try wallet.sendPlan(requestJson: request) }
     switch try decode(SendPlanResponse.self, json) {
     case .problem(let problem): throw userError(problem, asset: asset, slot: slot)
-    case .plan(let plan, let more):
+    case .plan(let plan, let more, _):
       _ = try? wallet.sendConfirm(allow: false)
       return Outcome(
         maximum: SendLimit(slot: slot, asset: asset.id, atomic: plan.amount, more: more))
@@ -147,8 +164,9 @@ extension WalletWorker {
     }
     switch try decode(SendPlanResponse.self, json) {
     case .problem(let problem): throw userError(problem, asset: asset, slot: slot)
-    case .plan(let plan, let more):
+    case .plan(let plan, let more, let payerUnchecked):
       snapshot.plan = plan
+      snapshot.planPayerUnchecked = payerUnchecked
       snapshot.planMore = more
       snapshot.planEndpoint = used
       snapshot.planAsset = asset
@@ -156,7 +174,7 @@ extension WalletWorker {
       return Outcome()
     }
   }
-  private func firstReachable(_ urls: ArraySlice<String>, chain: ChainID) async -> String? {
+  func firstReachable(_ urls: ArraySlice<String>, chain: ChainID) async -> String? {
     for url in urls where await verify(chain: chain, url: url) { return url }
     return nil
   }
@@ -217,7 +235,8 @@ extension WalletWorker {
       snapshot.settings.transfers.insert(
         LocalTransfer(
           id: hash, endpoint: endpoint, chain: plan.network, asset: moved.id,
-          recipient: step.to, amount: step.amount,
+          // A collection's transaction goes to the factory; the money to the account.
+          recipient: step.kind == .sweep ? plan.recipient : step.to, amount: step.amount,
           status: state.state == "confirmed" ? "confirmed" : "pending", date: Date(),
           source: step.owner, slot: slot, assetSnapshot: moved, kind: step.kind),
         at: 0)
@@ -267,6 +286,9 @@ extension WalletWorker {
   }
 
   func clearPlan() {
+    snapshot.sweep = nil
+    snapshot.sweepRefusal = nil
+    snapshot.planPayerUnchecked = 0
     snapshot.plan = nil
     snapshot.planMore = false
     snapshot.planEndpoint = nil

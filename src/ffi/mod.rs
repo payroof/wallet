@@ -4,17 +4,28 @@
     reason = "UniFFI-exported functions must take owned arguments, so the signatures cannot borrow"
 )]
 mod amount;
+mod payments;
 mod send;
+pub use payments::AccountStore;
 pub use send::SendJournal;
 
 use crate::{state::UnlockSession, vault::Vault};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use zeroize::{Zeroize, Zeroizing};
+#[cfg(test)]
+thread_local! {
+    /// Set by a unit test that talks to a server of its own on loopback.
+    static LOOPBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 // Native local mode is deliberately unavailable in normal release builds. macOS also needs
 // the runtime opt-in. An iPhone can't receive one, so there the `local-development` feature
 // (only built into the separate ios-device-local app) is the opt-in.
 fn local_development() -> bool {
+    #[cfg(test)]
+    if LOOPBACK.get() {
+        return true;
+    }
     cfg!(feature = "local-development")
         && (cfg!(target_os = "ios")
             || std::env::var("PAYROOF_WALLET_LOCAL_DEVELOPMENT").as_deref() == Ok("1"))
@@ -76,6 +87,7 @@ struct Inner {
     vault: Vault,
     session: UnlockSession,
     projects: crate::projects::Projects,
+    book: crate::payments::Book,
     send: send::State,
 }
 impl Wallet {
@@ -124,13 +136,22 @@ impl Wallet {
         save(&mut i, &s)?;
         Ok(value)
     }
+    /// The name the project has in the API's paths.
+    fn project_name(&self, origin: &str, id: &str) -> anyhow::Result<String> {
+        let i = self
+            .inner
+            .lock()
+            .map_err(|_| anyhow::anyhow!("state unavailable"))?;
+        let origin = crate::payroof::api::origin(origin, local_development())?;
+        Ok(i.book.get(&origin, id)?.name.clone())
+    }
     /// The API client of a connected project, built from a copy of its credential.
     /// None when this device holds no credential for it.
-    fn api(&self, origin: &str, project: &str) -> anyhow::Result<Option<crate::payroof::api::Api>> {
+    fn api(&self, origin: &str, id: &str) -> anyhow::Result<Option<crate::payroof::api::Api>> {
         let s = self.secrets()?;
         let normalized = crate::payroof::api::origin(origin, local_development())?;
         s.credentials
-            .get(&format!("{normalized}#{project}"))
+            .get(&format!("{normalized}#{id}"))
             .map(|c| {
                 crate::payroof::api::Api::new(
                     origin,
@@ -141,8 +162,19 @@ impl Wallet {
             })
             .transpose()
     }
-    fn connected(&self, origin: &str, project: &str) -> anyhow::Result<crate::payroof::api::Api> {
-        self.api(origin, project)?
+    /// Refuses to let anything hand out addresses of a project that is blocked or not yet
+    /// verified.
+    fn ensure_healthy(&self, origin: &str, id: &str) -> anyhow::Result<()> {
+        let i = self.lock_inner()?;
+        let origin = crate::payroof::api::origin(origin, local_development())?;
+        anyhow::ensure!(
+            i.book.get(&origin, id)?.health().is_none(),
+            "the project cannot be used"
+        );
+        Ok(())
+    }
+    fn connected(&self, origin: &str, id: &str) -> anyhow::Result<crate::payroof::api::Api> {
+        self.api(origin, id)?
             .ok_or_else(|| anyhow::anyhow!("project not connected"))
     }
 }
@@ -151,15 +183,18 @@ impl Wallet {
     #[uniffi::constructor]
     pub fn load(vault_json: String, public_json: String) -> Result<Arc<Self>, WalletError> {
         checked((|| {
+            let mut projects: crate::projects::Projects = if public_json.is_empty() {
+                crate::projects::Projects::default()
+            } else {
+                serde_json::from_str(&public_json)?
+            };
+            projects.migrate();
             Ok(Arc::new(Self {
                 inner: Mutex::new(Inner {
                     vault: serde_json::from_str(&vault_json)?,
                     session: UnlockSession::default(),
-                    projects: if public_json.is_empty() {
-                        crate::projects::Projects::default()
-                    } else {
-                        serde_json::from_str(&public_json)?
-                    },
+                    projects,
+                    book: crate::payments::Book::default(),
                     send: send::State::default(),
                 }),
             }))
@@ -179,11 +214,14 @@ impl Wallet {
             };
             let payload = Zeroizing::new(serde_json::to_vec(&secrets)?);
             let vault = Vault::create(crate::secret::id("wallet_")?, &pin, &payload)?;
+            let mut projects = crate::projects::Projects::default();
+            projects.migrate();
             Ok(Arc::new(Self {
                 inner: Mutex::new(Inner {
                     vault,
                     session: UnlockSession::default(),
-                    projects: crate::projects::Projects::default(),
+                    projects,
+                    book: crate::payments::Book::default(),
                     send: send::State::default(),
                 }),
             }))
@@ -375,82 +413,9 @@ impl Wallet {
             i.vault.change_pin(&old, &new)
         })())
     }
-    /// Connects an account to its project on the API: registers it as `project`, or,
-    /// when the account already has a project there (made on another device, or
-    /// connected before), recovers access to that one under its own name. Returns the
-    /// connection with `recovered` saying which happened.
-    pub fn connect(
-        &self,
-        origin: String,
-        project: String,
-        slot: u32,
-    ) -> Result<String, WalletError> {
+    pub fn pairing(&self, link: String, id: String, allow: bool) -> Result<String, WalletError> {
         checked((|| {
-            let s = self.secrets()?;
-            let runtime = crate::runtime()?;
-            let development = local_development();
-            let (result, recovered) = runtime.block_on(async {
-                match crate::payroof::api::register(
-                    &origin,
-                    &project,
-                    &s.words,
-                    &s.passphrase,
-                    slot,
-                    development,
-                )
-                .await
-                {
-                    Err(error) if crate::payroof::api::is_conflict(&error) => {
-                        crate::payroof::api::recover(
-                            &origin,
-                            &s.words,
-                            &s.passphrase,
-                            slot,
-                            development,
-                        )
-                        .await
-                        .map(|result| (result, true))
-                    }
-                    other => other.map(|result| (result, false)),
-                }
-            })?;
-            let project = if recovered {
-                result["project"]
-                    .as_str()
-                    .ok_or_else(|| anyhow::anyhow!("missing project"))?
-                    .to_string()
-            } else {
-                project
-            };
-            let token = result["token"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("missing token"))?;
-            let normalized = crate::payroof::api::origin(&origin, development)?;
-            let pin = crate::payroof::api::Api::pin(&origin, development)?;
-            let api = crate::payroof::api::Api::new(&origin, token.into(), pin, development)?;
-            let root = crate::derivation::watch(&s.words, &s.passphrase, slot)?;
-            runtime.block_on(api.verify_root(&project, &root))?;
-            self.update(|s| {
-                s.credentials.insert(
-                    format!("{normalized}#{project}"),
-                    Credential {
-                        token: token.into(),
-                        origin_pin: pin,
-                    },
-                );
-                Ok(())
-            })?;
-            Ok(serde_json::json!({"origin":normalized,"project":project,"slot":slot,"root":root.path,"fingerprint":root.fingerprint()?,"origin_pin":hex::encode(pin),"recovered":recovered}).to_string())
-        })())
-    }
-    pub fn pairing(
-        &self,
-        link: String,
-        project: String,
-        allow: bool,
-    ) -> Result<String, WalletError> {
-        checked((|| {
-            let (origin, id) =
+            let (origin, request_id) =
                 crate::payroof::pairing::parse_with_development(&link, local_development())?;
             let runtime = crate::runtime()?;
             if !allow {
@@ -458,7 +423,7 @@ impl Wallet {
                     .block_on(async {
                         crate::http::bounded_json(
                             crate::http::client()?
-                                .get(crate::payroof::api::Route::Pairing(&id).url(&origin))
+                                .get(crate::payroof::api::Route::Pairing(&request_id).url(&origin))
                                 .send()
                                 .await?
                                 .error_for_status()?,
@@ -467,14 +432,16 @@ impl Wallet {
                     })
                     .map(|v| v.to_string());
             }
-            let api = self.connected(&origin, &project)?;
-            runtime.block_on(api.approve(&id, true))?;
+            self.ensure_healthy(&origin, &id)?;
+            let api = self.connected(&origin, &id)?;
+            runtime.block_on(api.approve(&request_id, true))?;
             Ok("approved".into())
         })())
     }
-    pub fn grants(&self, origin: String, project: String) -> Result<String, WalletError> {
+    pub fn grants(&self, origin: String, id: String) -> Result<String, WalletError> {
         checked((|| {
-            let api = self.connected(&origin, &project)?;
+            let api = self.connected(&origin, &id)?;
+            let project = self.project_name(&origin, &id)?;
             Ok(crate::runtime()?
                 .block_on(api.grants(&project))?
                 .to_string())
@@ -483,15 +450,12 @@ impl Wallet {
     /// Whether this device's stored credential still opens the project:
     /// "active", "revoked" (no credential, or the API answers 401/403) or
     /// "unavailable" (network or server problem. Nothing is concluded).
-    pub fn connection_status(
-        &self,
-        origin: String,
-        project: String,
-    ) -> Result<String, WalletError> {
+    pub fn connection_status(&self, origin: String, id: String) -> Result<String, WalletError> {
         checked((|| {
-            let Some(api) = self.api(&origin, &project)? else {
+            let Some(api) = self.api(&origin, &id)? else {
                 return Ok("revoked".to_string());
             };
+            let project = self.project_name(&origin, &id)?;
             let status = crate::runtime()?
                 .block_on(api.access_status(&project))
                 .unwrap_or(0);
@@ -505,13 +469,11 @@ impl Wallet {
     }
     /// Forgets this device's credential for a project. The project itself stays
     /// on the API and can be reconnected later through recovery.
-    pub fn disconnect(&self, origin: String, project: String) -> Result<(), WalletError> {
+    pub fn disconnect(&self, origin: String, id: String) -> Result<(), WalletError> {
         checked((|| {
             let normalized = crate::payroof::api::origin(&origin, local_development())?;
             self.update(|s| {
-                if let Some(mut credential) =
-                    s.credentials.remove(&format!("{normalized}#{project}"))
-                {
+                if let Some(mut credential) = s.credentials.remove(&format!("{normalized}#{id}")) {
                     credential.token.zeroize();
                 }
                 Ok(())
@@ -524,32 +486,36 @@ impl Wallet {
     pub fn create_grant(
         &self,
         origin: String,
-        project: String,
+        id: String,
         name: String,
         permissions: Vec<String>,
     ) -> Result<String, WalletError> {
         checked((|| {
+            self.ensure_healthy(&origin, &id)?;
             // `connected` copies the credential and releases the lock first.
-            let api = self.connected(&origin, &project)?;
+            let api = self.connected(&origin, &id)?;
+            let project = self.project_name(&origin, &id)?;
             Ok(crate::runtime()?
                 .block_on(api.create_grant(&project, &name, &permissions))?
                 .to_string())
         })())
     }
     /// Creates a store for the project on the Stor server `stor`: a key that can only create payment
-    /// addresses (references, paths, webhooks) goes into the sheet's Payments tab with
+    /// addresses (references, webhooks) goes into the sheet's Payments tab with
     /// the project's URL. Returns `{"url"}`, or Stor's `{"error"}`. A store that isn't
     /// created takes its key back.
     pub fn create_store(
         &self,
         origin: String,
-        project: String,
+        id: String,
         stor: String,
         subdomain: String,
         source: String,
     ) -> Result<String, WalletError> {
         checked((|| {
-            let api = self.connected(&origin, &project)?;
+            self.ensure_healthy(&origin, &id)?;
+            let api = self.connected(&origin, &id)?;
+            let project = self.project_name(&origin, &id)?;
             let stor = crate::payroof::api::origin(&stor, local_development())?;
             let url = crate::payroof::api::Route::Project(&project)
                 .url(&crate::payroof::api::origin(&origin, local_development())?);
@@ -576,7 +542,7 @@ impl Wallet {
     pub fn create_store_key(
         &self,
         origin: String,
-        project: String,
+        id: String,
         subdomain: String,
     ) -> Result<String, WalletError> {
         checked((|| {
@@ -584,7 +550,9 @@ impl Wallet {
                 crate::payroof::stor::valid_subdomain(&subdomain),
                 "invalid store address"
             );
-            let api = self.connected(&origin, &project)?;
+            self.ensure_healthy(&origin, &id)?;
+            let api = self.connected(&origin, &id)?;
+            let project = self.project_name(&origin, &id)?;
             let url = crate::payroof::api::Route::Project(&project)
                 .url(&crate::payroof::api::origin(&origin, local_development())?);
             let (_, key) = crate::runtime()?.block_on(store_grant(&api, &project, &subdomain))?;
@@ -594,58 +562,13 @@ impl Wallet {
     pub fn revoke_grant(
         &self,
         origin: String,
-        project: String,
         id: String,
+        grant: String,
     ) -> Result<(), WalletError> {
         checked((|| {
-            let api = self.connected(&origin, &project)?;
-            crate::runtime()?.block_on(api.revoke_grant(&project, &id))
-        })())
-    }
-    /// Reads one page of the project's payment addresses (`scope` is `all` or `confirmed`)
-    /// and moves the account's feed forward. The addresses themselves are not kept, only
-    /// how far the feed was read, so any number of them costs the same. Returns
-    /// `{"added", "next_index", "more"}`: how many addresses lie beyond those known, one
-    /// past the highest index seen, and whether another page waits.
-    pub fn sync(
-        &self,
-        origin: String,
-        project: String,
-        slot: u32,
-        scope: String,
-    ) -> Result<String, WalletError> {
-        checked((|| {
-            let api = self.connected(&origin, &project)?;
-            let source = format!(
-                "{}#{project}",
-                crate::payroof::api::origin(&origin, local_development())?
-            );
-            let s = self.secrets()?;
-            let root = crate::derivation::watch(&s.words, &s.passphrase, slot)?;
-            drop(s);
-            let cursor = {
-                let mut i = self
-                    .inner
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("state unavailable"))?;
-                let feed = i.projects.payments_mut(slot)?;
-                feed.bind(&source);
-                feed.cursor(&scope)?.map(str::to_owned)
-            };
-            let runtime = crate::runtime()?;
-            runtime.block_on(api.verify_root(&project, &root))?;
-            let (page, cursor, more) =
-                runtime.block_on(api.paths(&project, &scope, cursor.as_deref()))?;
-            let mut i = self
-                .inner
-                .lock()
-                .map_err(|_| anyhow::anyhow!("state unavailable"))?;
-            let feed = i.projects.payments_mut(slot)?;
-            let added = feed.apply(&source, &root.path, &scope, &page, cursor)?;
-            Ok(serde_json::json!({
-                "added": added, "next_index": feed.next_index(), "more": more
-            })
-            .to_string())
+            let api = self.connected(&origin, &id)?;
+            let project = self.project_name(&origin, &id)?;
+            crate::runtime()?.block_on(api.revoke_grant(&project, &grant))
         })())
     }
     /// Stores a provider key in the vault, or removes it when `key` is nil. The key is
@@ -806,7 +729,7 @@ pub fn default_configuration() -> String {
         .expect("the embedded default configuration is valid, as the defaults tests check")
 }
 /// A key for a store's Payments tab, named after the store: it can only create payment
-/// addresses (references, paths) and their notifications (webhooks), never spend.
+/// addresses (references) and their notifications (webhooks), never spend.
 async fn store_grant(
     api: &crate::payroof::api::Api,
     project: &str,

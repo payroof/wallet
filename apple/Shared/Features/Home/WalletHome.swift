@@ -102,6 +102,10 @@ struct WalletHome: View {
             detailGroup = nil
             model.sendIntent = SendIntent(asset: asset.id, prefer: path)
             navigate(.send)
+          },
+          collect: { project, asset in
+            detailGroup = nil
+            model.collectIntent = CollectIntent(project: project, asset: asset.id)
           }
         ) { detailGroup = nil }
       }

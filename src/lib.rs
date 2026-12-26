@@ -7,6 +7,7 @@
 //! | --- | --- |
 //! | Keys and storage | [`mnemonic`], [`derivation`], [`watch_root`], [`vault`], [`secret`], [`state`] |
 //! | Chain access (your own RPC node) | [`rpc`], [`balance`], [`networks`], [`providers`], [`http`] |
+//! | Payment data of Payroof projects | [`payments`], [`create2`] |
 //! | Signing and sending | [`spending`], [`defaults`], [`send`] |
 //! | Payer and address screening | [`screening`] |
 //! | History, prices, amounts | [`history`], [`price`], [`amount`] |
@@ -30,6 +31,7 @@ pub mod amount;
 pub mod assets;
 pub mod balance;
 pub(crate) mod capability;
+pub mod create2;
 pub mod defaults;
 pub mod derivation;
 pub(crate) mod eip712;
@@ -41,7 +43,7 @@ pub mod ids;
 pub(crate) mod indexer;
 pub mod mnemonic;
 pub mod networks;
-pub mod path_source;
+pub mod payments;
 #[cfg(feature = "payroof")]
 pub mod payroof;
 pub mod price;

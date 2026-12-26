@@ -2,14 +2,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 /// The key algorithm of a watch root: BIP-32 public derivation on secp256k1.
 pub const ALGORITHM: &str = "bip32-secp256k1";
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WatchKey {
     pub algorithm: String,
     pub public_key: String,
     pub chain_code: String,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WatchRoot {
     pub family: String,

@@ -20,9 +20,7 @@ extension WalletWorker {
       $0.status == "pending" && used.contains($0.chain)
     }
     guard chains == nil else { return plan }
-    plan.connections = snapshot.settings.connections
-      .filter { slots.contains($0.slot) && !snapshot.revokedConnections.contains($0.id) }
-      .map(\.id)
+    plan.projects = snapshot.paymentProjects.filter { slots.contains($0.slot) }.map(\.id)
     plan.prices = snapshot.usableAssets.contains { $0.price != nil }
     return plan
   }
@@ -45,36 +43,25 @@ extension WalletWorker {
     return published()
   }
 
-  /// New payment addresses from one API connection. False when the API couldn't be read.
-  func refreshAddresses(_ id: String, report: RefreshReporter) async -> (WalletSnapshot, Bool) {
-    guard let wallet, let connection = snapshot.settings.connections.first(where: { $0.id == id })
-    else { return (published(), false) }
-    report(connection.project, .addresses, RPCText.host(connection.origin))
-    let read = (try? await discover(wallet, connection, scope: "all", pages: 10)) != nil
-    await refreshPaymentTotals(wallet, connection)
-    try? save()
+  /// One project's newly paid addresses, when this device has access to it, and what
+  /// its paid addresses hold. False when something could not be read.
+  func refreshPayments(_ id: String, report: RefreshReporter) async -> (WalletSnapshot, Bool) {
+    guard let wallet, let project = snapshot.project(id: id) else { return (published(), false) }
+    report(project.name, .addresses, project.host)
+    var read = true
+    var current = project
+    if project.connected && !snapshot.revokedConnections.contains(id) {
+      do {
+        _ = try await refreshProject(id)
+      } catch {
+        read = false
+      }
+      try? refreshProjects(wallet)
+      current = snapshot.project(id: id) ?? project
+    }
+    if !(await readKnownBalances(current)) { read = false }
     try? refreshProjects(wallet)
     return (published(), read)
-  }
-
-  /// What the project's payment addresses hold, one total per asset, from its holdings
-  /// index: the account's balance counts it with its own addresses. Silent when the project
-  /// serves no index to this device (no permission, an older server): the last totals stay.
-  private func refreshPaymentTotals(_ wallet: Wallet, _ connection: PathConnection) async {
-    struct Totals: Decodable { var assets: [HoldingTotal]? }
-    guard
-      let json = try? await background({
-        try wallet.holdings(origin: connection.origin, project: connection.project)
-      }),
-      let assets = (try? SendCoding.decode(Totals.self, json))?.assets
-    else { return }
-    let root = "m/44'/60'/\(connection.slot)'/1"
-    let date = Date()
-    for asset in snapshot.usableAssets {
-      let total = assets.first { $0.asset == asset.id }?.total ?? "0"
-      snapshot.settings.balances[LocalSettings.balanceKey(path: root, asset: asset.id)] =
-        CachedBalance(atomic: total, date: date)
-    }
   }
 
   /// The network's endpoints that answer for it, in the user's order (the selected one

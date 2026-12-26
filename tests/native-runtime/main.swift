@@ -57,7 +57,7 @@ func unwrapped<T>(_ value: T?) throws -> T {
     // user's order, then prices. Limited to some networks, only those.
     let plan = await worker.refreshPlan(slots: [0], chains: nil)
     precondition(plan.chains == on.snapshot.networks.map(\.id).filter(Set(plan.chains).contains))
-    precondition(plan.chains.contains("eip155:31337") && plan.connections.isEmpty)
+    precondition(plan.chains.contains("eip155:31337") && plan.projects.isEmpty)
     precondition(plan.prices && !plan.transfers && plan.steps == plan.chains.count + 1)
     let anvil = await worker.refreshPlan(slots: [0], chains: ["eip155:31337"])
     precondition(anvil.chains == ["eip155:31337"] && !anvil.prices && anvil.steps == 1)

@@ -10,8 +10,12 @@
           "url": "https://ethereum.publicnode.com"
         },
         {
-          "name": "dRPC",
-          "url": "https://eth.drpc.org"
+          "name": "BlockPI",
+          "url": "https://ethereum.public.blockpi.network/v1/rpc/public"
+        },
+        {
+          "name": "Pocket Network",
+          "url": "https://eth.api.pocket.network"
         }
       ],
       "endpoint": "https://ethereum.publicnode.com",
@@ -30,8 +34,12 @@
           "url": "https://base.publicnode.com"
         },
         {
-          "name": "Base public RPC",
-          "url": "https://mainnet.base.org"
+          "name": "BlockPI",
+          "url": "https://base.public.blockpi.network/v1/rpc/public"
+        },
+        {
+          "name": "Pocket Network",
+          "url": "https://base.api.pocket.network"
         }
       ],
       "endpoint": "https://base.publicnode.com",
@@ -50,8 +58,12 @@
           "url": "https://polygon.publicnode.com"
         },
         {
-          "name": "dRPC",
-          "url": "https://polygon.drpc.org"
+          "name": "QuickNode",
+          "url": "https://rpc-mainnet.matic.quiknode.pro"
+        },
+        {
+          "name": "Pocket Network",
+          "url": "https://poly.api.pocket.network"
         }
       ],
       "endpoint": "https://polygon.publicnode.com",
@@ -70,8 +82,12 @@
           "url": "https://arb1.arbitrum.io/rpc"
         },
         {
-          "name": "PublicNode",
-          "url": "https://arbitrum.publicnode.com"
+          "name": "FastNode",
+          "url": "https://public-arb-mainnet.fastnode.io"
+        },
+        {
+          "name": "Pocket Network",
+          "url": "https://arb-one.api.pocket.network"
         }
       ],
       "endpoint": "https://arb1.arbitrum.io/rpc",
@@ -90,8 +106,8 @@
           "url": "https://bsc-rpc.publicnode.com"
         },
         {
-          "name": "BNB Chain public RPC",
-          "url": "https://bsc-dataseed.bnbchain.org"
+          "name": "Pocket Network",
+          "url": "https://bsc.api.pocket.network"
         }
       ],
       "endpoint": "https://bsc-rpc.publicnode.com",

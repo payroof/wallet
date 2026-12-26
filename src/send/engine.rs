@@ -297,6 +297,7 @@ impl Engine {
                 native,
                 balance,
                 verdict,
+                paid: candidate.paid,
                 gas: None,
             })
             .collect())
@@ -318,6 +319,7 @@ impl Engine {
                             path: path.clone(),
                             address: address.clone(),
                             payers: Vec::new(),
+                            paid: None,
                         },
                         native,
                         balance,
@@ -786,7 +788,7 @@ impl Engine {
         Run::new(
             draft.plan.clone(),
             draft.priority.clone(),
-            draft.capability.clone(),
+            Some(draft.capability.clone()),
             self.endpoint(),
             self.development,
             self.settings.run_batch,

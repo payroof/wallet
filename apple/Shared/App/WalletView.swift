@@ -90,13 +90,22 @@ struct WalletView: View {
     }
     .walletSheet(
       isPresented: Binding(
-        get: { model.session.reviewingPlan && model.session.unlocked },
+        get: {
+          model.session.reviewingPlan && model.session.unlocked && model.collectIntent == nil
+        },
         set: { shown in
           if !shown && model.state.plan != nil && model.canRun(.send) {
             model.run(.confirmPlan(false))
           }
         })
     ) { TransferConfirmationView() }
+    .walletSheet(
+      isPresented: Binding(
+        get: { model.collectIntent != nil && model.session.unlocked },
+        set: { if !$0 { model.collectIntent = nil } })
+    ) {
+      if let intent = model.collectIntent { CollectSheet(intent: intent) }
+    }
     .walletSheet(
       isPresented: Binding(
         get: { model.session.reviewingAccess && model.session.unlocked },
@@ -209,7 +218,7 @@ struct WalletView: View {
   /// A card corner: an account without a project connects in place. A connected one
   /// opens its project page.
   private func openProject(_ slot: UInt32) {
-    if model.state.settings.connections.contains(where: { $0.slot == slot }) {
+    if model.state.project(slot: slot) != nil {
       open(.project)
     } else {
       model.feedback = nil

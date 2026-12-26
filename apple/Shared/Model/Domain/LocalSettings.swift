@@ -22,12 +22,12 @@ struct LocalSettings: Codable, Sendable {
   var transfers: [LocalTransfer] = []
   /// How the device may unlock the wallet besides the PIN. Nil means the PIN only.
   var deviceUnlock: DeviceUnlockPolicy?
-  var connections: [PathConnection] = []
   /// Accent per account: slot (as text) to a preset name or a `#RRGGBB` color.
   var accents: [String: String] = [:]
   /// The Stor server stores are created on. Seeded from the defaults, editable.
   var storServer = ""
-  /// Public links of the stores created from this device, by connection ID. Each
+  /// Public links of the stores created from this device, by connection ID
+  /// (`origin#project ID`). Each
   /// store's key lives on its Stor server.
   var storeLinks: [String: [String]] = [:]
   init() {}

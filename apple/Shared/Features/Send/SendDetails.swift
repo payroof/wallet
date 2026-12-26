@@ -63,6 +63,8 @@ struct SendDetails: View {
     case .permit:
       return
         "\(WalletText.addressName(step.ownerPath)) allows \(WalletText.addressName(step.payerPath)) to move it"
+    case .sweep:
+      return "Deposit contracts → \(WalletText.short(plan.recipient)) · \(amountText(step.amount))"
     default:
       return
         "\(WalletText.addressName(step.ownerPath)) → \(WalletText.short(plan.recipient)) · \(amountText(step.amount))"
@@ -172,6 +174,7 @@ struct SendDetails: View {
     case .topUp: "Add coin for the fee"
     case .authorization: "Send with a signed permission"
     case .permit: "Permission to send"
+    case .sweep: "Collect"
     }
   }
   nonisolated static func icon(_ kind: PlanStepKind) -> String {
@@ -180,6 +183,7 @@ struct SendDetails: View {
     case .topUp: "fuelpump"
     case .authorization: "signature"
     case .permit: "checkmark.seal"
+    case .sweep: "tray.and.arrow.down"
     }
   }
 }

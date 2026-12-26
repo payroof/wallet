@@ -3,9 +3,10 @@
 //! tab. After that, the merchant edits the sheet. The Wallet never talks to Stor again.
 use serde_json::{Value, json};
 
-/// What a store's key may do on its project: create payment addresses (references,
-/// paths) and be told of payments (webhooks). Never `access`, so it can't make keys.
-pub const PERMISSIONS: [&str; 3] = ["references", "paths", "webhooks"];
+/// What a store's key may do on its project: create payment addresses (references) and
+/// be told of payments (webhooks). The key sits in a shared Google Sheet, so it can
+/// neither read the address list (`addresses`) nor make keys (`access`).
+pub const PERMISSIONS: [&str; 2] = ["references", "webhooks"];
 /// Store subdomains: 3–40 lowercase letters, digits or inner hyphens.
 pub fn valid_subdomain(s: &str) -> bool {
     (3..=40).contains(&s.len())
@@ -88,6 +89,10 @@ pub async fn create(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_stores_key_can_only_ask_for_payments_and_be_told_of_them() {
+        assert_eq!(PERMISSIONS, ["references", "webhooks"]);
+    }
     #[test]
     fn subdomains_are_checked_before_any_request() {
         for good in ["shop", "my-store", "a1b"] {

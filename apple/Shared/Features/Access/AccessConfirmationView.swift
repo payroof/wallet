@@ -8,11 +8,11 @@ struct AccessConfirmationView: View {
   /// The request is being reviewed, approved or declined.
   private var deciding: Bool { model.isRunning(.access) }
   private var origin: String { LocalDevelopment.origin(model.state.accessLink) ?? "Invalid origin" }
-  private var candidates: [PathConnection] {
-    model.state.settings.connections.filter { $0.origin == origin }
+  private var candidates: [ProjectSummary] {
+    model.state.paymentProjects.filter { $0.origin == origin && $0.connected }
   }
-  private var connection: PathConnection? {
-    candidates.first { $0.project == project }
+  private var connection: ProjectSummary? {
+    candidates.first { $0.id == project }
   }
   var body: some View {
     WalletSheet(
@@ -80,7 +80,7 @@ struct AccessConfirmationView: View {
       project = model.state.accessProject
       // A single connected project needs no choice.
       if connection == nil, candidates.count == 1, let only = candidates.first {
-        project = only.project
+        project = only.id
       }
     }
   }
@@ -94,12 +94,12 @@ struct AccessConfirmationView: View {
   /// A request only opens with a connected project. Wallet checks that first.
   @ViewBuilder private var projectRow: some View {
     if candidates.count == 1, let only = candidates.first {
-      WalletDetailRow(label: "Project", value: "\(only.project) · \(projectDetail(only))")
+      WalletDetailRow(label: "Project", value: "\(only.name) · \(projectDetail(only))")
     } else {
       WalletSelector(
         label: "Project",
         options: candidates.map {
-          WalletOption(value: $0.project, title: $0.project, subtitle: projectDetail($0))
+          WalletOption(value: $0.id, title: $0.name, subtitle: projectDetail($0))
         },
         selection: $project,
         placeholder: "Choose a project"
@@ -107,7 +107,7 @@ struct AccessConfirmationView: View {
       .disabled(deciding)
     }
   }
-  private func projectDetail(_ item: PathConnection) -> String {
+  private func projectDetail(_ item: ProjectSummary) -> String {
     let label = model.state.projects.first { $0.slot == item.slot }?.label ?? "Slot \(item.slot)"
     return "Account: \(label)"
   }
@@ -119,7 +119,7 @@ struct AccessConfirmationView: View {
     switch permission {
     case "references": "Payment references"
     case "webhooks": "Webhooks"
-    case "paths": "Address discovery"
+    case "addresses": "Payment addresses"
     case "access": "Access"
     default: permission.capitalized
     }
@@ -128,7 +128,7 @@ struct AccessConfirmationView: View {
     switch permission {
     case "references": "number"
     case "webhooks": "bell"
-    case "paths": "magnifyingglass"
+    case "addresses": "magnifyingglass"
     case "access": "key"
     default: "questionmark.diamond"
     }
@@ -137,7 +137,7 @@ struct AccessConfirmationView: View {
     switch permission {
     case "references": "Allocate receive addresses for payment references."
     case "webhooks": "Configure signed payment notifications."
-    case "paths": "Discover public receive addresses."
+    case "addresses": "Discover public receive addresses."
     case "access": "List, grant and revoke other integrations' access. Allow only if you trust it."
     default: "Unknown permission. Do not approve."
     }

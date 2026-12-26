@@ -89,7 +89,7 @@ fn run_for(plan: Plan, node: &Node, batch: u32) -> Run {
     Run::new(
         plan,
         BigUint::from(1_000_000_000u64),
-        Capability::default(),
+        Some(Capability::default()),
         &node.url(),
         true,
         batch,
@@ -382,7 +382,7 @@ async fn an_authorization_is_signed_by_the_owner_for_the_recipient_and_paid_by_t
     let mut run = Run::new(
         plan,
         BigUint::from(1_000_000_000u64),
-        token_capability(true, false),
+        Some(token_capability(true, false)),
         &node.url(),
         true,
         25,
@@ -444,7 +444,7 @@ async fn a_permit_is_signed_for_the_payer_and_its_transfer_waits_for_the_permit(
     let mut run = Run::new(
         plan,
         BigUint::from(1_000_000_000u64),
-        token_capability(false, true),
+        Some(token_capability(false, true)),
         &node.url(),
         true,
         25,
@@ -509,7 +509,7 @@ async fn a_call_above_the_reviewed_ceiling_is_refused_before_it_is_signed() {
     let mut run = Run::new(
         plan,
         BigUint::from(1_000_000_000u64),
-        token_capability(true, false),
+        Some(token_capability(true, false)),
         &node.url(),
         true,
         25,
@@ -534,7 +534,7 @@ async fn a_resumed_run_probes_the_token_for_the_signatures_it_still_has_to_make(
     let run = Run::new(
         plan,
         BigUint::from(1_000_000_000u64),
-        token_capability(true, false),
+        Some(token_capability(true, false)),
         &node.url(),
         true,
         25,

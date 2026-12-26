@@ -62,6 +62,9 @@ pub struct Row {
     pub planned: bool,
     /// Why the current plan leaves it out, when it does.
     pub skipped: Option<Skip>,
+    /// Whether the payers of the whole balance are known; `null` for the account's own
+    /// addresses. `false` is "not checked": never to be shown as clean.
+    pub payer_checked: Option<bool>,
 }
 
 /// Totals over everything read, not just the page.
@@ -104,6 +107,7 @@ fn rows<'a>(
         risk: f.verdict.level,
         reasons: f.verdict.reasons.clone(),
         overridable: f.verdict.overridable,
+        payer_checked: f.payer_checked(),
         included: choices.check(f).is_ok(),
         decided: choices.decision(&f.path).is_some(),
         planned: plan.is_some_and(|p| p.sources.iter().any(|s| s.path == f.path)),
@@ -226,6 +230,7 @@ mod tests {
             } else {
                 Verdict::clean()
             },
+            paid: None,
             gas: None,
         }
     }

@@ -130,3 +130,84 @@ pub async fn rpc_many(
     }
     Ok(out)
 }
+
+/// Whether a node's `error` object says that this call cannot be executed, as opposed to
+/// the node or the way to it failing (a rate limit, a missing block, an internal error).
+fn execution_error(error: &Value) -> bool {
+    // 3 is geth's revert with data, -32015 the execution error of Nethermind and others.
+    if matches!(error["code"].as_i64(), Some(3 | -32015)) {
+        return true;
+    }
+    let message = error["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    [
+        "revert",
+        "out of gas",
+        "invalid opcode",
+        "invalid jump",
+        "stack underflow",
+        "stack overflow",
+        "vm execution error",
+    ]
+    .iter()
+    .any(|known| message.contains(known))
+}
+
+/// One answer of a read: `None` when the call cannot be executed or the node gives no
+/// result for it, an error when the node failed.
+fn read_item(answer: &Value) -> anyhow::Result<Option<Value>> {
+    match answer.get("error") {
+        Some(error) if execution_error(error) => Ok(None),
+        Some(_) => Err(Rejected.into()),
+        None => Ok(answer.get("result").filter(|v| !v.is_null()).cloned()),
+    }
+}
+
+/// Many reads that tell a failing read from a failing node: a `None` slot is a call that
+/// cannot be executed (reading it again will not help), an error means nothing is known.
+pub async fn rpc_reads(
+    http: &reqwest::Client,
+    endpoint: &str,
+    calls: &[(&str, Value)],
+) -> anyhow::Result<Vec<Option<Value>>> {
+    let request = |id: usize, (method, params): &(&str, Value)| json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+    let mut out = Vec::with_capacity(calls.len());
+    for chunk in calls.chunks(BATCH_LIMIT) {
+        let body: Vec<Value> = chunk
+            .iter()
+            .enumerate()
+            .map(|(id, call)| request(id, call))
+            .collect();
+        let batch = crate::http::fetch_json(http.post(endpoint).json(&body))
+            .await
+            .ok()
+            .and_then(|answer| answer.as_array().cloned())
+            .filter(|answers| answers.len() == chunk.len());
+        let Some(answers) = batch else {
+            // A node that refuses batches is read one call at a time.
+            for call in chunk {
+                let answer =
+                    crate::http::fetch_json(http.post(endpoint).json(&request(1, call))).await?;
+                anyhow::ensure!(answer.is_object(), "invalid RPC answer");
+                out.push(read_item(&answer)?);
+            }
+            continue;
+        };
+        let mut ordered = vec![None; chunk.len()];
+        for answer in &answers {
+            let slot = answer["id"]
+                .as_u64()
+                .and_then(|id| usize::try_from(id).ok())
+                .and_then(|id| ordered.get_mut(id))
+                .ok_or_else(|| anyhow::anyhow!("batch answer without a valid id"))?;
+            anyhow::ensure!(slot.is_none(), "duplicate batch answer");
+            *slot = Some(read_item(answer)?);
+        }
+        for slot in ordered {
+            out.push(slot.ok_or_else(|| anyhow::anyhow!("incomplete batch answer"))?);
+        }
+    }
+    Ok(out)
+}

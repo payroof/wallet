@@ -1,3 +1,8 @@
+---
+title: Apple apps
+description: Build, sign, test and release the macOS and iOS apps.
+---
+
 # Apple apps
 
 Run from the repository root (Xcode, XcodeGen and the pinned Rust toolchain are required):
@@ -80,9 +85,11 @@ Manual UI steps (Anvil and a Payroof server must already be running. Creating a 
    can stand in for Anvil.
 3. On the **Project** page, with the local account selected (initially Main,
    slot 0), choose **Connect**, keep the server `http://127.0.0.1:8080` and enter a
-   fresh project name (for example `manual`). Connecting registers the project and
-   verifies its watch root. When the same test mnemonic and slot already own a
-   project there, Connect recovers access to it instead, under its own name.
+   fresh project name (for example `manual`), and choose **Regular addresses** or
+   **Deposit contracts**. Connecting registers the project and verifies it against the
+   recovery words. When the same test mnemonic and slot already own a project there,
+   Connect recovers access to it instead, under its own name; when the account can't be
+   used (its payment addresses were used before), a new account is made.
 4. Request a pairing from the Payroof server (`POST /v1/pairings`, see its
    [HTTP reference](https://github.com/payroof/payroof/blob/main/docs/http-api.md)).
    Paste the returned `http://127.0.0.1:8080/v1/pairings/…` link into **Pair** in
@@ -91,11 +98,11 @@ Manual UI steps (Anvil and a Payroof server must already be running. Creating a 
 5. Once the Payroof server has payment addresses for the project (for example from a
    store created with **+** under **Stores** on the Project page, with Stor at
    `http://127.0.0.1:8081`), open **Wallet**: each balance refresh
-   (**Refresh** at the top right of Home or Activity) first adds the connected Project's new
-   payment addresses. **Activity** lists incoming transfers found on
-   the chain (Anvil is scanned block by block). **Find new addresses** (the arrow in
-   the Project header) does the address step on demand. The local Project
-   must match the account slot used for registration.
+   (**Refresh** at the top right of Home or Activity) first reads the connected Project's
+   newly paid addresses and their balances. **Activity** lists incoming transfers found on
+   the chain (Anvil is scanned block by block). **Refresh project** (the arrow in the
+   Project header) does the project step on demand; **Check all addresses** reads every
+   one of them from the chain.
 6. In **Receive**, show a selected public address (or add a new address). Fund
     that address using the local Anvil funding workflow. **Wallet → Refresh**
    queries Anvil for the selected Project. Discovery itself does not fund it.
@@ -191,23 +198,31 @@ that needs correcting is flagged at its field. Short pages center inside the saf
 Tall pages scroll from the top. PIN geometry is compact and six digits auto-advance. Essential
 amounts, errors, recovery warnings and signing/access reviews remain visible.
 The Project page (the Payroof API connection. The UI never says "API") shows the
-account's one project as a header row: status, host, **Find new addresses** and
+account's one project as a header row: status, host, **Refresh project** and
 **Disconnect** icons. An account has a single project: its addresses are numbered from
-the same watch root on every server, so a second project would hand out the same
-addresses. Connect refuses while another project is connected. Access is one list of the
+the same root on every server, so a second project would hand out the same addresses.
+Below the header: why a project is blocked or not verified yet (with **Check again**), a
+prominent warning for a changed fee with **Acknowledge**, and the mode, next address
+number, paid addresses, quota and fee terms per network. **Payments** lists what the
+payment addresses hold with its age, runs **Check all addresses** (progress, Cancel,
+Continue, an optional higher limit, and what can't be read), and exports or imports the
+payment data through the system's file panels. **Collect payments** (deposit contracts)
+chooses network and asset; the preview is reviewed in the same sheet as a send, with
+**You receive** as the main figure, and is confirmed there. Stores and Access are shown
+only while the project is connected and usable. Access is one list of the
 project's credentials, pairings and created tokens alike, with permission chips and a
 confirmed Revoke. **New token** creates a credential with a subset of this device's
 permissions. The token is shown once, copied with the 60-second clipboard, and never
 stored. **Pair** takes a pasted or scanned link into the unchanged permission review.
-A folded **Details** section lists the server, address count, fingerprint and watch
-root, each copyable. **Stores** (while the project is connected) lists the stores created
+A folded **Details** section lists the server, project ID and the account's first
+address, each copyable. **Stores** lists the stores created
 on this device as links. A project can back any number of stores: each has its own key,
 webhook and random order references, so payments never cross stores (the Payroof server
 allows 10 webhooks per project, which bounds it). **+** opens **New store**: the Stor
 server (ours preset, any other typed in. Remembered. Folded away) answers with the account
 to share a Google Sheet with (copyable) and where stores live. Then the store's address
 (the project name for the first store), the sheet's link, and **Create**. The core creates
-a key limited to `references`, `paths` and `webhooks` ("Stor <address>", listed under
+a key limited to `references` and `webhooks` (`Stor <address>`, listed under
 Access), solves Stor's proof of work and sends one request. If Stor refuses, the key is
 revoked and the reason shown in the sheet.
 Home keeps one layout in every state: `$--.--` until a total is known, and one line
@@ -330,15 +345,18 @@ Send clears amount and recipient after a submitted transfer, and refuses to quot
 transfer whose address can't cover the maximum network fee in the network's coin
 (plus the amount when sending the coin itself), saying how much it holds.
 The asset list in Send shows what the selected address holds, and separately what the
-account's other addresses hold.
+account's other addresses hold. A source whose payers aren't all known is marked
+"Not checked", and the review says how many there are.
 
 Receive exposes public-address QR/text and exact-path controls. Address pickers list
 seven addresses around the selected one. Search reaches the rest.
 Custom tokens require an independently verified contract and decimal count.
-Symbols do not establish asset identity. Optional API path feeds are read page by
-page; the core keeps only how far each was read (never the addresses, which a send derives
-from the public watch key), and a page that fails validation moves nothing. Blockchain RPCs
-provide actual balances.
+Symbols do not establish asset identity. A project's list of paid addresses is read page by
+page into `payments.json` (public data only: indexes, terms and cached balances). Addresses
+are derived locally; blockchain RPCs provide actual balances. On an update from 0.4.1 the
+vault, accounts, labels, tokens, networks and provider keys stay; accounts that were
+connected are noted as used before the settings are rewritten, and connect again to get
+their project back.
 
 Pairing presents the requester's name with the exact origin it came from (the origin,
 not the self-chosen name, identifies it), permissions, expiry and the API Project
@@ -347,7 +365,7 @@ for an API with no connected project opens no review. A toast points to the Proj
 The Project page can disconnect a project (this device forgets its credential,
 the project stays on the API). If the API stops accepting this device's credential,
 for example after revoking its own token, the app says so and offers Reconnect
-(recovery) or Disconnect. A failed Connect offers recovery for existing projects.
+(recovery) or Disconnect.
 
 Paste/QR pairing does not depend on Apple signing. URL-opening handlers are supplied, but **Universal Link delivery is not claimed**: production requires correctly signed Associated Domains entitlements and an independently served Apple app-site-association document. No placeholder domain association/signing entitlement is added to unsigned builds.
 
@@ -376,16 +394,6 @@ xcodebuild -project macos/PayroofWallet.xcodeproj -scheme PayroofWallet \
 
 The app icon is generated: `xcrun swift apple/generate-icons.swift` writes the
 macOS sizes and the iOS default, dark and tinted variants.
-
-## Release
-
-Versions follow [SemVer](https://semver.org). The app's `MARKETING_VERSION` (in
-`macos/project.yml` and `ios/project.yml`) matches `Cargo.toml`, and changes are
-listed in [CHANGELOG.md](CHANGELOG.md). A `vX.Y.Z` tag runs
-[`release.yml`](.github/workflows/release.yml): checks → crates.io
-[`wallet`](https://crates.io/crates/wallet) → a GitHub
-release. Signing, notarisation and App Store submission need your Apple team and
-are not automated.
 
 ## Release
 

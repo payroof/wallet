@@ -20,7 +20,7 @@ final class StoredKeyTests: XCTestCase {
     let grant = try JSONDecoder().decode(
       AccessGrant.self,
       from: Data(
-        #"{"id":"acc_1","name":"Shop","permissions":["paths"],"created_at":"2026-01-01T00:00:00Z"}"#
+        #"{"id":"acc_1","name":"Shop","permissions":["addresses"],"created_at":"2026-01-01T00:00:00Z"}"#
           .utf8))
     XCTAssertEqual(grant.createdAt, "2026-01-01T00:00:00Z")
     let scan = try JSONDecoder().decode(
@@ -34,7 +34,7 @@ final class StoredKeyTests: XCTestCase {
     let access = try JSONDecoder().decode(
       AccessReview.self,
       from: Data(
-        #"{"id":"p","name":"Shop","permissions":["paths"],"status":"pending","expires_at":"2026-01-01T00:00:00Z"}"#
+        #"{"id":"p","name":"Shop","permissions":["addresses"],"status":"pending","expires_at":"2026-01-01T00:00:00Z"}"#
           .utf8))
     XCTAssertEqual(access.expiresAt, "2026-01-01T00:00:00Z")
   }

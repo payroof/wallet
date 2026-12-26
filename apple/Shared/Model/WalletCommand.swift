@@ -26,8 +26,12 @@ enum WalletOperation: Hashable, Sendable {
   case providerKey
   /// Planning, confirming and carrying out a send.
   case send
-  /// One Payroof API connection, `origin#project`.
+  /// One project, `origin#project ID`.
   case connection(String)
+  /// The full check of one project, by the same ID. It reads on its own.
+  case check(String)
+  /// Connecting an account or importing payment data.
+  case connecting
   /// Reviewing or approving an access request.
   case access
   /// Choosing the Stor server.
@@ -78,31 +82,44 @@ enum WalletCommand: Sendable {
   case resumeSend
   /// Forget a send that was interrupted. What it sent stays sent.
   case discardSend
-  /// Connect an account to its project: origin, name for a new project, slot. An account
-  /// that already has a project there gets access to it back, whatever its name.
-  case connect(String, String, UInt32)
-  case sync(String, String, UInt32)
+  /// Connect an account to its project on a server: an account that already has a
+  /// project there gets access to it back.
+  case connect(ConnectRequest)
+  /// Read the server's view of a project again, and the addresses paid since.
+  case refreshProject(String)
+  /// The owner has seen the project's new fee rates.
+  case acknowledgeFees(String)
+  /// Start the full check of a project's addresses, up to a higher limit than its next
+  /// index when given.
+  case startCheck(String, UInt32?)
+  /// One more portion of the full check.
+  case checkStep(String)
+  /// The export document of a project.
+  case exportPayments(String)
+  case importPayments(String)
+  case disconnect(String)
+  /// What collecting from a project's deposit contracts would do now.
+  case collect(SweepSelection)
+  /// Review (`false`) or approve a pairing link for a project.
   case pairing(String, String, Bool)
   case dismissAccess
   case pin(String, String)
   /// The recovery words, shown again after the PIN is entered.
   case revealWords(String)
-  case grants(String, String)
-  case revokeGrant(String, String, String)
-  /// Create a credential: origin, project, name, permissions. The token comes back once.
-  case createGrant(String, String, String, [String])
-  /// Create a store for the project: origin, project, Stor server, subdomain, Google
-  /// Sheet, and the store's link to keep with the connection.
-  case createStore(String, String, String, String, String, link: String)
-  /// The Payments tab's URL and KEY for a store that already exists: origin, project,
-  /// the store's subdomain, and its link to keep with the connection when it was given.
-  /// The key comes back once.
-  case storeKey(String, String, String, link: String?)
+  case grants(String)
+  case revokeGrant(String, String)
+  /// Create a credential: project, name, permissions. The token comes back once.
+  case createGrant(String, String, [String])
+  /// Create a store for the project: project, Stor server, subdomain, Google Sheet, and
+  /// the store's link to keep with the project.
+  case createStore(String, String, String, String, link: String)
+  /// The Payments tab's URL and KEY for a store that already exists: project, the store's
+  /// subdomain, and its link to keep when it was given. The key comes back once.
+  case storeKey(String, String, link: String?)
   /// Remember the Stor server stores are created on.
   case storServer(String)
   /// Store a provider's API key in the vault, or remove it when nil.
   case providerKey(KeyProvider, String?)
-  case disconnect(String, String)
   var operation: WalletOperation {
     switch self {
     case .load, .generate, .create, .unlock, .deviceUnlock, .disableDeviceUnlock, .lock,
@@ -122,13 +139,13 @@ enum WalletCommand: Sendable {
     case .providerKey: .providerKey
     case .plan, .sendMaximum, .confirmPlan, .sendRound, .editStep, .resumeSend, .discardSend:
       .send
-    case .connect(let origin, let project, _), .sync(let origin, let project, _),
-      .grants(let origin, let project), .revokeGrant(let origin, let project, _),
-      .createGrant(let origin, let project, _, _),
-      .createStore(let origin, let project, _, _, _, _),
-      .storeKey(let origin, let project, _, _),
-      .disconnect(let origin, let project):
-      .connection(origin + "#" + project)
+    case .connect, .importPayments: .connecting
+    case .refreshProject(let id), .acknowledgeFees(let id), .exportPayments(let id),
+      .disconnect(let id), .grants(let id), .revokeGrant(let id, _), .createGrant(let id, _, _),
+      .createStore(let id, _, _, _, _), .storeKey(let id, _, _):
+      .connection(id)
+    case .startCheck(let id, _), .checkStep(let id): .check(id)
+    case .collect: .send
     case .pairing, .dismissAccess: .access
     case .storServer: .stor
     }
@@ -161,11 +178,17 @@ enum WalletCommand: Sendable {
     case .resumeSend, .discardSend:
       return "This unfinished send could not be picked up. Check Activity before trying again."
     case .connect:
-      return
-        "Could not connect this account. Check the server and try again."
-    case .sync:
-      return
-        "Could not find new addresses. Check the server. Existing addresses are unchanged."
+      return "Could not connect this account. Check the server and try again."
+    case .refreshProject:
+      return "Could not refresh the project. Check the server. Nothing was changed."
+    case .startCheck, .checkStep:
+      return "The check stopped. Check your networks and continue."
+    case .acknowledgeFees, .exportPayments:
+      return "This could not be saved. Try again."
+    case .importPayments:
+      return "This file could not be imported. Nothing was changed."
+    case .collect:
+      return "Could not prepare the collection. Check the network. Nothing was sent."
     case .pairing:
       return
         "Could not review or approve access. Check the link, the project, and request expiry."
