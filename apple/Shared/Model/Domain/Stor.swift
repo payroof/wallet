@@ -18,7 +18,7 @@ enum Stor {
     func url(_ subdomain: String) -> String {
       storeURL.replacingOccurrences(of: "{store}", with: subdomain)
     }
-    /// What follows a store's subdomain in its address, e.g. `.stor.top`.
+    /// What follows a store's subdomain in its address, e.g. `.example.com`.
     var suffix: String { storeURL.components(separatedBy: "{store}").last ?? "" }
   }
   /// 3–40 lowercase letters, digits or inner hyphens, as Stor takes them.

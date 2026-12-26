@@ -5,7 +5,7 @@
 #
 #   tests/anvil-send.sh [extra cargo test arguments, e.g. a test name]
 #
-# Needs Foundry's `anvil` (https://getfoundry.sh; ~/.foundry/bin is searched) and `solc`.
+# Needs Foundry's `anvil` (https://getfoundry.sh; ~/.foundry/bin is searched) and `solc` 0.9.0.
 # Fails, rather than skips, when either is missing.
 set -euo pipefail
 cd "$(dirname "$0")/.."

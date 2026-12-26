@@ -165,7 +165,7 @@ struct ConnectStoreSheet: View {
   @State private var url = ""
   @State private var key = ""
   private var running: Bool { model.isRunning(.connection(project.id)) }
-  /// The store's link as pasted (`https://my-store.stor.top/…`) or just its name.
+  /// The store's link as pasted (`https://my-store.example.com/…`) or just its name.
   private var parsed: (subdomain: String, link: String?) {
     let value = store.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     guard value.contains("://"), let link = URL(string: value), let host = link.host(),
@@ -217,7 +217,7 @@ struct ConnectStoreSheet: View {
       .fixedSize(horizontal: false, vertical: true)
       WalletField("Store") {
         TextField(
-          "Store", text: $store, prompt: Text(verbatim: "https://my-store.stor.top")
+          "Store", text: $store, prompt: Text(verbatim: "https://my-store.example.com")
         )
         .autocorrectionDisabled()
         .onSubmit(connect)

@@ -66,7 +66,7 @@ Either way memory is bounded by `max_sources`.
 
 ## Collecting from deposit contracts
 
-Wallet 0.7.0 supports the Payroof 0.9.0 build only. Its CREATE2 factory is
+Wallet 0.7 supports the Payroof 0.9 build only. Its CREATE2 factory is
 `0x8761e36e97d902EdAd5c0766558109B66aAA63E8`. Check the
 [network deployment records](https://payroof.github.io/payroof/contracts) and
 [review status](https://payroof.github.io/payroof/contract-review) before use.
@@ -143,7 +143,9 @@ both in `send.json`. Hosts never interpret either.
 ## Tests on a real chain
 
 `tests/anvil_send.rs` and `tests/anvil_sweep.rs` run against a real Anvil node. Each test
-starts its own Anvil and compiles the test tokens (`tests/contracts/Tokens.sol`) with `solc`:
+starts its own Anvil and compiles the test tokens (`tests/contracts/Tokens.sol`) with
+`solc` 0.9.0 targeting Cancun. Set `PAYROOF_SOLC` to the compiler path if it is not
+the default on `PATH`:
 
 ```sh
 tests/anvil-send.sh            # needs Foundry's anvil and solc; fails, not skips, without them

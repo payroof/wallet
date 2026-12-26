@@ -194,7 +194,7 @@ pub fn compiled(contract: &str) -> String {
         let out = Command::new(&solc)
             .args([
                 "--evm-version",
-                "paris",
+                "cancun",
                 "--optimize",
                 "--combined-json",
                 "bin",

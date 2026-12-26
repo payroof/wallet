@@ -3,6 +3,13 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog, and the project follows Semantic Versioning.
 
+## [0.7.1] - 2026-12-26
+
+### Changed
+
+- The example store link in the app no longer names a particular server.
+- The Anvil tests compile their tokens with Solidity 0.9.0 for Cancun, like the factory.
+
 ## [0.7.0] - 2026-12-26
 
 ### Breaking
