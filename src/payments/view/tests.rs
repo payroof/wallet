@@ -18,16 +18,16 @@ fn a_matching_view_of_either_mode_is_accepted() {
 #[test]
 fn every_wrong_value_blocks() {
     let mut view = view_of(0, ProjectMode::Bip32, 0);
-    view.watch_root = view_of(1, ProjectMode::Bip32, 0).watch_root;
-    assert_eq!(code(&view, None), BlockedCode::WatchRoot);
-    let mut view = view_of(0, ProjectMode::Bip32, 0);
-    view.watch_root.as_mut().unwrap().fingerprint = "sha256:00".into();
-    assert_eq!(code(&view, None), BlockedCode::WatchRoot);
+    view.address_source = view_of(1, ProjectMode::Bip32, 0).address_source;
+    assert_eq!(code(&view, None), BlockedCode::PaymentKey);
 
     let base = || create2_view(0, 4, vec![range(0, "eip155:1", 0, 50)]);
-    let with = |change: &dyn Fn(&mut Create2View)| {
+    let with = |change: &dyn Fn(&mut Deposits)| {
         let mut view = base();
-        change(view.create2.as_mut().unwrap());
+        let AddressSource::Create2(deposits) = &mut view.address_source else {
+            unreachable!("a create2 view");
+        };
+        change(deposits);
         code(&view, None)
     };
     let other = local(1);
@@ -39,9 +39,11 @@ fn every_wrong_value_blocks() {
         with(&|c| c.merchant.clone_from(&other.merchant)),
         BlockedCode::Merchant
     );
+    // Terms made for another recipient have another hash.
+    let foreign = range(1, "eip155:1", 0, 50).init_code_hash;
     assert_eq!(
-        with(&|c| c.terms[0].merchant.clone_from(&other.merchant)),
-        BlockedCode::Merchant
+        with(&|c| c.terms[0].init_code_hash.clone_from(&foreign)),
+        BlockedCode::InitCodeHash
     );
     assert_eq!(
         with(&|c| c.terms[0].factory = "0x000000000000000000000000000000000000fac7".into()),

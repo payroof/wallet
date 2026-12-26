@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 
 @testable import PayroofWallet
@@ -63,5 +64,9 @@ final class UpgradeTests: XCTestCase {
 final class TestHostStorageTests: XCTestCase {
   func testTheTestHostNeverOpensTheRealWalletDirectory() {
     XCTAssertThrowsError(try VaultStorage())
+  }
+  @MainActor func testTheTestHostStaysInTheBackground() {
+    XCTAssertEqual(NSApplication.shared.activationPolicy(), .prohibited)
+    XCTAssertTrue(NSApplication.shared.windows.isEmpty)
   }
 }

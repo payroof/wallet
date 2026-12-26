@@ -38,7 +38,19 @@ import SwiftUI
   }
 }
 
-@main struct PayroofWalletApp: App {
+@main enum Launch {
+  @MainActor static func main() {
+    if VaultStorage.hostsTests {
+      // The unit tests need the process, not the app: no window, Dock icon or focus.
+      NSApplication.shared.setActivationPolicy(.prohibited)
+      NSApplication.shared.run()
+    } else {
+      PayroofWalletApp.main()
+    }
+  }
+}
+
+struct PayroofWalletApp: App {
   @NSApplicationDelegateAdaptor(WalletAppDelegate.self) private var delegate
   @State private var model = WalletModel()
   @Environment(\.scenePhase) private var phase

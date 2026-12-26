@@ -22,22 +22,16 @@ fn evm_vectors_and_watch_match() {
     ] {
         assert_eq!(derivation::address(WORDS, "", path).unwrap(), address);
     }
-    // Payment addresses: the watch root Payroof gets is branch 1, never the account's own.
+    // Payment addresses: the xpub Payroof gets is branch 1, never the account's own.
     for (slot, index, address) in [
         (0, 0, "0x399db6ed32539fbdf44c3e7678b5b428e378f666"),
         (0, 1, "0x26db4d065800bd118928848e69a1cbf956cff1d0"),
         (1, 0, "0xdb447a90f6d37e92801a3d8e8aa30eebd04061d3"),
     ] {
-        let root = derivation::watch(WORDS, "", slot).unwrap();
-        assert_eq!(root.path, format!("m/44'/60'/{slot}'/1"));
-        assert_eq!(
-            derivation::derive_evm_address(&root.key, index).unwrap(),
-            address
-        );
-        assert_eq!(
-            derivation::address(WORDS, "", &format!("{}/{index}", root.path)).unwrap(),
-            address
-        );
+        let key = derivation::payment_key(WORDS, "", slot).unwrap();
+        assert_eq!(key.address(index).unwrap(), address);
+        let path = format!("m/44'/60'/{slot}'/1/{index}");
+        assert_eq!(derivation::address(WORDS, "", &path).unwrap(), address);
     }
 }
 #[cfg(feature = "payroof")]
@@ -63,4 +57,17 @@ fn hidden_slots_are_not_reused() {
     let first = p.add("a".into(), None).unwrap();
     p.hide(first);
     assert_eq!(p.add("b".into(), None).unwrap(), first + 1);
+}
+/// The same vector is in Payroof's tests: both sides must read a key the same way.
+#[test]
+fn the_payment_key_is_a_standard_xpub() {
+    let key = derivation::payment_key(WORDS, "", 0).unwrap();
+    assert_eq!(
+        key.as_str(),
+        "xpub6EF8jXqFeFEW7126UztebWcuL9Kdadq9KUN5a8R7ZB8SufVcQZmoqUNa6gTGVkLYnVLssAZ4XtywXUHV3CER3CBp2F4eqg3zsqEBRgeWWrM"
+    );
+    assert_eq!(
+        key.fingerprint(),
+        "sha256:0b5a952d398daae48b30aa19bb43565999a558c9e76249a986b7136182058af4"
+    );
 }

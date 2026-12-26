@@ -3,6 +3,27 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog, and the project follows Semantic Versioning.
 
+## [0.8.0] - 2026-12-27
+
+For Payroof 0.10.0 and Stor 0.6.0. There is no compatibility with older servers.
+
+### Breaking
+
+- The client speaks the Payroof 0.10 API: the token selects the project, and an account is
+  registered with one `address_source`, either its extended public key as standard BIP-32 text
+  (`xpub...`) or the namespace and merchant of its deposit contracts.
+- The URL for a store's Payments tab is only the payment server. The KEY selects the project.
+- Stored project data (`payments.json`) of older versions is dropped. Connect each account
+  again: the server finds its project by the account's recovery key.
+- Exported project files have version 2 and name the `address_source`. Older files are refused.
+- Library: `Xpub` replaces `WatchRoot`. `derivation::payment_key` returns it in place of
+  `derivation::watch`, `Xpub::address` replaces `derive_evm_address`, and `DerivedRange::new`
+  takes the key, the account and the first index.
+
+### Changed
+
+- The macOS unit tests run in the background: the app that hosts them opens no window.
+
 ## [0.7.2] - 2026-12-26
 
 ### Changed

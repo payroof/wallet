@@ -3,16 +3,16 @@
 //! token. An import is checked exactly like an answer of the server.
 use super::runs::Runs;
 use super::view::{
-    ChainInfo, Create2View, Local, ProjectMode, ProjectView, TermsRange, WatchRootView,
+    AddressSource, ChainInfo, Deposits, Local, ProjectMode, ProjectView, TermsRange,
 };
 use super::{Book, Project};
-use crate::watch_root::WatchRoot;
+use crate::xpub::Xpub;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The document's format name.
 pub const FORMAT: &str = "payroof-wallet-payments";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAX_DOCUMENT: usize = 32 << 20;
 
 #[derive(Serialize, Deserialize)]
@@ -24,16 +24,33 @@ pub struct Document {
     pub id: String,
     pub name: String,
     pub slot: u32,
-    pub mode: ProjectMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub watch_root: Option<WatchRoot>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub create2: Option<Create2View>,
+    pub address_source: Source,
     pub next_address_index: u32,
     pub chains: Vec<ChainInfo>,
     pub known: BTreeMap<String, Runs>,
     #[serde(default)]
     pub cursor: Option<String>,
+}
+
+/// Like the API's `address_source`, with the `xpub` itself: another device computes the
+/// addresses from it.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Source {
+    Bip32 { xpub: Xpub },
+    Create2(Deposits),
+}
+
+/// The ranges as the API lists them.
+fn terms(project: &Project) -> impl Iterator<Item = TermsRange> {
+    project.ranges.iter().map(|r| TermsRange {
+        chain: r.chain.clone(),
+        from_index: r.from_index,
+        factory: r.factory.clone(),
+        init_code_hash: r.init_code_hash.clone(),
+        fee_recipient: r.fee_recipient.clone(),
+        fee_bps: r.fee_bps.into(),
+    })
 }
 
 pub fn export(project: &Project) -> anyhow::Result<Document> {
@@ -47,25 +64,16 @@ pub fn export(project: &Project) -> anyhow::Result<Document> {
         id: project.id.clone(),
         name: project.name.clone(),
         slot: project.slot,
-        mode,
-        watch_root: (mode == ProjectMode::Bip32).then(|| project.watch_root.clone()),
-        create2: (mode == ProjectMode::Create2).then(|| Create2View {
-            namespace: project.namespace.clone(),
-            merchant: project.merchant.clone(),
-            terms: project
-                .ranges
-                .iter()
-                .map(|r| TermsRange {
-                    chain: r.chain.clone(),
-                    from_index: r.from_index,
-                    factory: r.factory.clone(),
-                    init_code_hash: r.init_code_hash.clone(),
-                    merchant: r.merchant.clone(),
-                    fee_recipient: r.fee_recipient.clone(),
-                    fee_bps: r.fee_bps.into(),
-                })
-                .collect(),
-        }),
+        address_source: match mode {
+            ProjectMode::Bip32 => Source::Bip32 {
+                xpub: project.xpub.clone(),
+            },
+            ProjectMode::Create2 => Source::Create2(Deposits {
+                namespace: project.namespace.clone(),
+                merchant: project.merchant.clone(),
+                terms: terms(project).collect(),
+            }),
+        },
         next_address_index: project.next_address_index,
         chains: project.chains.clone(),
         known: project.known.clone(),
@@ -103,25 +111,34 @@ pub fn import(
         }
         None => Project::new(document.slot, &origin, local),
     };
-    let watch_root = match &document.watch_root {
-        Some(root) => {
-            root.validate()?;
-            Some(WatchRootView {
-                family: root.family.clone(),
-                path: root.path.clone(),
-                fingerprint: root.fingerprint()?,
-            })
+    let address_source = match &document.address_source {
+        Source::Bip32 { xpub } => AddressSource::Bip32 {
+            fingerprint: xpub.fingerprint(),
+        },
+        Source::Create2(deposits) => {
+            let mut deposits = deposits.clone();
+            // An old export may lack terms opened since: what is stored stays.
+            for held in terms(&project) {
+                let listed = deposits
+                    .terms
+                    .iter()
+                    .any(|t| t.chain == held.chain && t.from_index == held.from_index);
+                if !listed {
+                    deposits.terms.push(held);
+                }
+            }
+            deposits
+                .terms
+                .sort_by(|a, b| (&a.chain, a.from_index).cmp(&(&b.chain, b.from_index)));
+            AddressSource::Create2(deposits)
         }
-        None => None,
     };
     let view = ProjectView {
         id: document.id.clone(),
-        project: document.name.clone(),
-        mode: document.mode,
+        name: document.name.clone(),
+        address_source,
         // An older export knows fewer addresses; that is not the server going back.
         next_address_index: document.next_address_index.max(project.next_address_index),
-        watch_root,
-        create2: document.create2.clone(),
         chains: if project.chains.is_empty() {
             document.chains.clone()
         } else {
@@ -129,30 +146,6 @@ pub fn import(
         },
         quota: project.quota.clone(),
     };
-    // An old export may lack terms opened since: what is stored stays.
-    let mut view = view;
-    if let Some(create2) = &mut view.create2 {
-        for held in &project.ranges {
-            let listed = create2
-                .terms
-                .iter()
-                .any(|t| t.chain == held.chain && t.from_index == held.from_index);
-            if !listed {
-                create2.terms.push(TermsRange {
-                    chain: held.chain.clone(),
-                    from_index: held.from_index,
-                    factory: held.factory.clone(),
-                    init_code_hash: held.init_code_hash.clone(),
-                    merchant: held.merchant.clone(),
-                    fee_recipient: held.fee_recipient.clone(),
-                    fee_bps: held.fee_bps.into(),
-                });
-            }
-        }
-        create2
-            .terms
-            .sort_by(|a, b| (&a.chain, a.from_index).cmp(&(&b.chain, b.from_index)));
-    }
     project
         .adopt(&view, local)
         .map_err(|blocked| anyhow::anyhow!(blocked.reason))?;

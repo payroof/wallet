@@ -171,7 +171,7 @@ impl Wallet {
     fn payment_feed(
         &self,
         request: &OpenRequest,
-        root: &crate::watch_root::WatchRoot,
+        key: crate::xpub::Xpub,
     ) -> anyhow::Result<(Box<dyn Feed>, &'static str)> {
         let i = self.lock_inner()?;
         Ok(match i.book.of_slot(request.slot) {
@@ -179,7 +179,10 @@ impl Wallet {
                 Box::new(KnownFeed::new(project, &request.chain, &request.asset)?),
                 "known",
             ),
-            _ => (Box::new(DerivedRange::new(root, 0)?), "derived"),
+            _ => (
+                Box::new(DerivedRange::new(key, request.slot, 0)?),
+                "derived",
+            ),
         })
     }
 }
@@ -283,7 +286,8 @@ impl Wallet {
             let chain: ChainId = request.chain.parse()?;
             let asset: AssetId = request.asset.parse()?;
             let secrets = self.secrets()?;
-            let root = crate::derivation::watch(&secrets.words, &secrets.passphrase, request.slot)?;
+            let key =
+                crate::derivation::payment_key(&secrets.words, &secrets.passphrase, request.slot)?;
             let probe = crate::derivation::address(
                 &secrets.words,
                 &secrets.passphrase,
@@ -297,7 +301,7 @@ impl Wallet {
                 (i.send.settings.clone(), i.send.list.clone())
             };
             let runtime = crate::runtime()?;
-            let (feed, source) = self.payment_feed(&request, &root)?;
+            let (feed, source) = self.payment_feed(&request, key)?;
             let engine = runtime.block_on(Engine::open(Open {
                 endpoint: endpoint.to_string(),
                 chain,

@@ -6,7 +6,7 @@ use num_bigint::BigUint;
 
 pub struct KnownFeed {
     root: String,
-    deriver: crate::derivation::Deriver,
+    xpub: crate::xpub::Xpub,
     /// What is left, the next one last.
     left: Vec<(u32, Vec<String>, Option<BigUint>)>,
 }
@@ -45,8 +45,8 @@ impl KnownFeed {
             })
             .collect();
         Ok(Self {
-            root: project.watch_root.path.clone(),
-            deriver: crate::derivation::Deriver::new(&project.watch_root.key)?,
+            root: crate::derivation::payment_root(project.slot)?,
+            xpub: project.xpub.clone(),
             left,
         })
     }
@@ -59,7 +59,7 @@ impl KnownFeed {
             };
             page.push(Candidate {
                 path: format!("{}/{index}", self.root),
-                address: self.deriver.address(index)?,
+                address: self.xpub.address(index)?,
                 payers,
                 paid,
             });

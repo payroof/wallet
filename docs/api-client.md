@@ -13,22 +13,22 @@ contracts are in [contracts.md](https://github.com/payroof/payroof/blob/main/doc
 | Resource | Method and route |
 |---|---|
 | Proof | `GET /v1/altcha?purpose=project` (also `pairing`, `recovery`) |
-| Project | `POST /v1/projects` · `GET /v1/projects/{project}` |
-| Reference | `PUT /v1/projects/{project}/references/{reference}` |
-| Addresses | `GET /v1/projects/{project}/addresses?cursor=` |
-| Access | `GET /v1/projects/{project}/access` · `POST` · `DELETE …/access/{acc_…}` |
-| Webhooks | `GET/POST /v1/projects/{project}/webhooks` · `DELETE …/webhooks/{id}` |
+| Project | `POST /v1/projects` · `GET /v1/project` |
+| Reference | `PUT /v1/references/{reference}` |
+| Addresses | `GET /v1/addresses?cursor=` |
+| Access | `GET /v1/access` · `POST` · `DELETE …/access/{acc_…}` |
+| Webhooks | `GET/POST /v1/webhooks` · `DELETE …/webhooks/{id}` |
 | Pairing | `GET /v1/pairings/{id}` · bodyless `PUT` approval · `POST …/token` |
 | Recovery | `POST /v1/recovery` begin · `PUT /v1/recovery/{id}` complete |
 
 Tokens carry up to four permissions: **`references`, `addresses`, `webhooks`, `access`**.
 Approval of a pairing infers the project from the wallet's bearer token; it needs explicit
-confirmation. Dismissing a request is local. Project names are labels: the wallet identifies
+confirmation. Dismissing a request is local. The token selects the project, so no route names it. Project names are labels: the wallet identifies
 a project by the server origin and the project id.
 
 ## Connecting an account
 
-`connect_project` takes the origin, a name, the account, the mode (`bip32` or `create2`), an
+`connect_project` takes the origin, a name, the account, the kind of addresses (`bip32` or `create2`), an
 invite code if the server wants one, and every enabled network with its watched assets.
 
 1. **Recovery first.** The account's recovery key (Ed25519, independent of spending keys) owns
@@ -40,16 +40,17 @@ invite code if the server wants one, and every enabled network with its watched 
 3. **An unused account is probed** on every enabled network before registration: the first 100
    payment or deposit addresses must have no balance, nonce or code. A trace, or a probe that
    cannot finish, means no registration.
-4. A registration sends the recovery key and either the account's public watch root
-   (`m/44'/60'/{account}'/1`) or the namespace and merchant of its deposit contracts.
+4. A registration sends the public recovery key and an `address_source`: either the account's
+   extended public key (`xpub…`, `m/44'/60'/{account}'/1`) or the namespace and merchant of its
+   deposit contracts.
 
 The namespace is `HMAC-SHA256(recovery entropy of the account, "payroof.namespace.v1")`; the
 merchant is `m/44'/60'/{account}'/0/0`.
 
 ## The project view is verified
 
-The server's view is used only when it matches what the recovery words derive: watch root
-path and fingerprint, or namespace and merchant; the factory address, init code hash, fee
+The server's view is used only when it matches what the recovery words derive: the
+fingerprint of the extended public key, or namespace and merchant; the factory address, init code hash, fee
 recipient and rate (at most 500 basis points) of every terms range; ranges in order, stored
 ranges unchanged; the next address index never smaller. A wrong view blocks the project with
 a reason and stores nothing. A new deposit contract project with fee terms is not verified
@@ -77,7 +78,7 @@ holds the same recovery words, with no server involved.
 shared with and the stores' address pattern. `create_store(origin, id, stor,
 subdomain, sheet)` creates the store for a connected project in one request. The core issues a credential named `Stor <subdomain>`
 with `references` and `webhooks` only, solves Stor's `store` proof of work, and
-posts `{"subdomain","source","payments":{"url":"<origin>/v1/projects/<project>","key"},"altcha"}`
+posts `{"subdomain","source","payments":{"url":"<origin>","key"},"altcha"}`
 to that server. The default configuration's `storOrigin` (the local stack's `:8081` in
 local development) is only the suggestion the app fills in. It returns `{"url"}`, or
 Stor's refusal as `{"error":code}`, in which case the credential is revoked again.

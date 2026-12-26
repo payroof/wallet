@@ -403,7 +403,9 @@ fn http_fixture(
 #[tokio::test]
 async fn address_cursors_are_encoded_and_a_page_that_does_not_advance_is_refused() {
     let page = |next: &str| {
-        format!(r#"{{"items":[{{"chain":"eip155:1","index":3}}],"next":"{next}","has_more":true}}"#)
+        format!(
+            r#"{{"items":[{{"chain":"eip155:1","index":3}}],"next_cursor":"{next}","has_more":true}}"#
+        )
     };
     let (endpoint, worker) = http_fixture(vec![
         (String::new(), page("next-page")),
@@ -416,17 +418,9 @@ async fn address_cursors_are_encoded_and_a_page_that_does_not_advance_is_refused
         true,
     )
     .unwrap();
-    let first = client
-        .addresses("test-project", Some("old+/=&"))
-        .await
-        .unwrap();
+    let first = client.addresses(Some("old+/=&")).await.unwrap();
     assert_eq!(first.items[0].index, 3);
-    assert!(
-        client
-            .addresses("test-project", Some(&first.next))
-            .await
-            .is_err()
-    );
+    assert!(client.addresses(Some(&first.next_cursor)).await.is_err());
     let requests = worker.join().unwrap();
     let url = url::Url::parse(&format!("{endpoint}{}", requests[0].0)).unwrap();
     let params: std::collections::BTreeMap<_, _> = url.query_pairs().collect();

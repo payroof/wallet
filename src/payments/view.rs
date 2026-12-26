@@ -6,7 +6,7 @@ use crate::abi::{ZERO_ADDRESS, normalize_address};
 use crate::create2::{self, Terms};
 use crate::derivation::HARDENED;
 use crate::ids::ChainId;
-use crate::watch_root::WatchRoot;
+use crate::xpub::Xpub;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -20,32 +20,42 @@ pub enum ProjectMode {
     Create2,
 }
 
-/// `GET /v1/projects/{project}`.
+/// `GET /v1/project`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProjectView {
     pub id: String,
-    pub project: String,
-    pub mode: ProjectMode,
+    pub name: String,
+    pub address_source: AddressSource,
     pub next_address_index: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub watch_root: Option<WatchRootView>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub create2: Option<Create2View>,
     #[serde(default)]
     pub chains: Vec<ChainInfo>,
     #[serde(default)]
     pub quota: Option<Quota>,
 }
 
+/// What the project's addresses follow from.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct WatchRootView {
-    pub family: String,
-    pub path: String,
-    pub fingerprint: String,
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AddressSource {
+    /// The server shows a hash of the `xpub` only.
+    Bip32 {
+        fingerprint: String,
+    },
+    Create2(Deposits),
 }
 
+impl AddressSource {
+    pub fn mode(&self) -> ProjectMode {
+        match self {
+            Self::Bip32 { .. } => ProjectMode::Bip32,
+            Self::Create2(_) => ProjectMode::Create2,
+        }
+    }
+}
+
+/// The public terms of a project's deposit contracts.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Create2View {
+pub struct Deposits {
     pub namespace: String,
     pub merchant: String,
     pub terms: Vec<TermsRange>,
@@ -58,8 +68,8 @@ pub struct TermsRange {
     pub chain: String,
     pub from_index: u32,
     pub factory: String,
+    /// Commits to the merchant and the fee.
     pub init_code_hash: String,
-    pub merchant: String,
     pub fee_recipient: Option<String>,
     pub fee_bps: u64,
 }
@@ -82,7 +92,7 @@ pub struct AssetInfo {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Quota {
     pub unpaid: u64,
-    pub limit: u64,
+    pub unpaid_limit: u64,
     pub permanent: u64,
 }
 
@@ -90,7 +100,7 @@ pub struct Quota {
 #[derive(Clone)]
 pub struct Local {
     pub slot: u32,
-    pub watch_root: WatchRoot,
+    pub xpub: Xpub,
     pub namespace: [u8; 32],
     pub merchant: String,
 }
@@ -99,7 +109,7 @@ impl Local {
     pub fn derive(mnemonic: &str, passphrase: &str, slot: u32) -> anyhow::Result<Self> {
         Ok(Self {
             slot,
-            watch_root: crate::derivation::watch(mnemonic, passphrase, slot)?,
+            xpub: crate::derivation::payment_key(mnemonic, passphrase, slot)?,
             namespace: create2::namespace(mnemonic, passphrase, slot)?,
             merchant: create2::merchant(mnemonic, passphrase, slot)?,
         })
@@ -153,7 +163,7 @@ pub fn verify(
     stored: Option<&Project>,
 ) -> Result<Vec<Range>, Blocked> {
     if !valid_id(&view.id)
-        || !valid_name(&view.project)
+        || !valid_name(&view.name)
         || view.next_address_index > HARDENED
         || view.chains.len() > MAX_CHAINS
         || view
@@ -170,7 +180,10 @@ pub fn verify(
                 "The server describes another project than this account's.",
             ));
         }
-        if stored.mode.is_some_and(|mode| mode != view.mode) {
+        if stored
+            .mode
+            .is_some_and(|mode| mode != view.address_source.mode())
+        {
             return Err(blocked(
                 BlockedCode::WrongMode,
                 "The project's mode changed.",
@@ -187,21 +200,16 @@ pub fn verify(
             ));
         }
     }
-    match view.mode {
-        ProjectMode::Bip32 => verify_root(view, local).map(|()| Vec::new()),
-        ProjectMode::Create2 => verify_terms(view, local, stored),
+    match &view.address_source {
+        AddressSource::Bip32 { fingerprint } => verify_key(fingerprint, local).map(|()| Vec::new()),
+        AddressSource::Create2(deposits) => verify_terms(deposits, local, stored),
     }
 }
 
-fn verify_root(view: &ProjectView, local: &Local) -> Result<(), Blocked> {
-    let root = view.watch_root.as_ref().ok_or_else(invalid)?;
-    let fingerprint = local.watch_root.fingerprint().map_err(|_| invalid())?;
-    if root.family != local.watch_root.family
-        || root.path != local.watch_root.path
-        || root.fingerprint != fingerprint
-    {
+fn verify_key(fingerprint: &str, local: &Local) -> Result<(), Blocked> {
+    if fingerprint != local.xpub.fingerprint() {
         return Err(blocked(
-            BlockedCode::WatchRoot,
+            BlockedCode::PaymentKey,
             "The server watches another key than this account's payment key.",
         ));
     }
@@ -216,12 +224,6 @@ fn range(terms: &TermsRange, local: &Local) -> Result<Range, Blocked> {
         return Err(blocked(
             BlockedCode::Factory,
             format!("Unknown deposit factory on {at}. This version of the wallet refuses it."),
-        ));
-    }
-    if normalize_address(&terms.merchant).ok().as_ref() != Some(&local.merchant) {
-        return Err(blocked(
-            BlockedCode::Merchant,
-            format!("Another recipient than this account is named on {at}."),
         ));
     }
     let recipient = match &terms.fee_recipient {
@@ -269,11 +271,10 @@ fn range(terms: &TermsRange, local: &Local) -> Result<Range, Blocked> {
 }
 
 fn verify_terms(
-    view: &ProjectView,
+    data: &Deposits,
     local: &Local,
     stored: Option<&Project>,
 ) -> Result<Vec<Range>, Blocked> {
-    let data = view.create2.as_ref().ok_or_else(invalid)?;
     if !data.namespace.eq_ignore_ascii_case(&local.namespace_hex()) {
         return Err(blocked(
             BlockedCode::Namespace,

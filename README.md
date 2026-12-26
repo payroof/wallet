@@ -104,8 +104,8 @@ let dek = vault.unlock("a passcode")?;                   // Argon2id, then XChaC
 
 // Addresses: the account's own, and deposit addresses from the public key alone.
 let own = derivation::address(&words, "", "m/44'/60'/0'/0/0")?;
-let root = derivation::watch(&words, "", 0)?;            // share this, not the words
-let deposit = derivation::derive_evm_address(&root.key, 42)?;
+let xpub = derivation::payment_key(&words, "", 0)?;      // share this, not the words
+let deposit = xpub.address(42)?;
 
 // Exact amounts.
 assert_eq!(amount::parse("1.5", 6)?, "1500000");

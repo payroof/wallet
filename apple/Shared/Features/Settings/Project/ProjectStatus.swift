@@ -60,7 +60,7 @@ struct ProjectStatus: View {
         if let quota = project.quota {
           Divider()
           WalletDetailRow(
-            label: "Unpaid addresses", value: "\(quota.unpaid) of \(quota.limit) allowed")
+            label: "Unpaid addresses", value: "\(quota.unpaid) of \(quota.unpaidLimit) allowed")
         }
         if !project.terms.isEmpty {
           Divider()

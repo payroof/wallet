@@ -178,7 +178,7 @@ impl Wallet {
         let project = self.project_copy(origin, id)?;
         let api = self.connected(origin, id)?;
         let local = self.local(project.slot)?;
-        let view = crate::runtime()?.block_on(api.project(&project.name))?;
+        let view = crate::runtime()?.block_on(api.project())?;
         self.with_project(origin, id, |project| {
             // A refusal is recorded on the project; it is not a failure of the call.
             let _ = project.adopt(&view, &local);
@@ -412,7 +412,7 @@ impl Wallet {
                 let api = self.connected(&origin, &id)?;
                 let runtime = crate::runtime()?;
                 let mut from = project.cursor.clone();
-                let page = match runtime.block_on(api.addresses(&project.name, from.as_deref())) {
+                let page = match runtime.block_on(api.addresses(from.as_deref())) {
                     // The server no longer takes the cursor: read the list again from its
                     // start, once until the list has been read to its end.
                     Err(error)
@@ -430,7 +430,7 @@ impl Wallet {
                             Ok(())
                         })?;
                         from = None;
-                        runtime.block_on(api.addresses(&project.name, None))?
+                        runtime.block_on(api.addresses(None))?
                     }
                     page => page?,
                 };
@@ -440,7 +440,7 @@ impl Wallet {
                     .map(|item| (item.chain.as_str(), item.index))
                     .collect();
                 (added, more) = self.with_project(&origin, &id, |held| {
-                    held.take_page(from.as_deref(), &items, &page.next, page.has_more)
+                    held.take_page(from.as_deref(), &items, &page.next_cursor, page.has_more)
                 })?;
             }
             Ok(json!({

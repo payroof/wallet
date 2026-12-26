@@ -88,11 +88,11 @@ impl Shop {
             hex::encode(self.terms.init_code_hash().expect("hash"))
         );
         json!({
-            "format": "payroof-wallet-payments", "version": 1, "origin": ORIGIN, "id": ID,
-            "name": "shop", "slot": 0, "mode": "create2",
-            "create2": {"namespace": namespace, "merchant": self.merchant, "terms": [{
+            "format": "payroof-wallet-payments", "version": 2, "origin": ORIGIN, "id": ID,
+            "name": "shop", "slot": 0,
+            "address_source": {"type": "create2", "namespace": namespace, "merchant": self.merchant, "terms": [{
                 "chain": CHAIN, "from_index": 0, "factory": DEPLOYED_FACTORY,
-                "init_code_hash": hash, "merchant": self.merchant,
+                "init_code_hash": hash,
                 "fee_recipient": self.terms.fee_recipient, "fee_bps": self.terms.fee_bps,
             }]},
             "next_address_index": 4,

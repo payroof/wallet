@@ -11,6 +11,11 @@ final class VaultStorage {
   /// The Keychain account of this vault's device unlock. A custom data directory gets
   /// its own, so an isolated wallet can never read or replace the real wallet's item.
   let deviceAccount: String
+  /// Whether this process hosts the unit tests.
+  static var hostsTests: Bool {
+    ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+      || NSClassFromString("XCTestCase") != nil
+  }
   /// A store in `directory`, for tests.
   init(directory: URL) throws {
     self.directory = directory
@@ -20,9 +25,7 @@ final class VaultStorage {
   init() throws {
     // The app that hosts the unit tests has the installed app's bundle ID, and with it
     // the real wallet's directory: it never opens it. Tests pass a directory of their own.
-    guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
-      NSClassFromString("XCTestCase") == nil
-    else { throw CocoaError(.fileWriteNoPermission) }
+    guard !Self.hostsTests else { throw CocoaError(.fileWriteNoPermission) }
     let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
     let production = base.appendingPathComponent("PayroofWallet", isDirectory: true)
       .resolvingSymlinksInPath().standardizedFileURL

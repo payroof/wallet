@@ -47,8 +47,12 @@ struct ProjectSummary: Decodable, Identifiable, Equatable, Sendable {
   }
   struct Quota: Decodable, Equatable, Sendable {
     var unpaid: UInt64
-    var limit: UInt64
+    var unpaidLimit: UInt64
     var permanent: UInt64
+    enum CodingKeys: String, CodingKey {
+      case unpaid, permanent
+      case unpaidLimit = "unpaid_limit"
+    }
   }
   struct Asset: Decodable, Equatable, Sendable {
     var id: String

@@ -13,7 +13,7 @@ discovers payment addresses and lets the wallet approve integrations such as
 ```text
 Recovery words ──▶ encrypted local vault ──▶ local signing ──▶ the network's RPC
                           │
-                          └── optional Payroof API: public watch root + recovery key
+                          └── optional Payroof API: public payment key + recovery key
 ```
 
 - **Accounts and addresses**: BIP-39 recovery words, BIP-44 accounts

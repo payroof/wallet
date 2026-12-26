@@ -1,7 +1,7 @@
 //! Where candidate payment addresses come from. A feed hands them out in bounded pages and
 //! never holds them all: a project with millions of payment addresses is walked, not loaded.
-use crate::derivation::{Deriver, HARDENED};
-use crate::watch_root::WatchRoot;
+use crate::derivation::{HARDENED, payment_root};
+use crate::xpub::Xpub;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -32,21 +32,21 @@ pub trait Feed: Send {
     fn next(&mut self, max: usize) -> PageFuture<'_>;
 }
 
-/// The consecutive children of a payment root, derived from its public key in index order.
+/// The payment addresses of an account, derived from its public key in index order.
 /// Needs no secret, no server and stores nothing but its position.
 pub struct DerivedRange {
-    deriver: Deriver,
+    xpub: Xpub,
     root: String,
     next: u32,
 }
 
 impl DerivedRange {
-    /// A walk over the children of `root` from index `start`.
-    pub fn new(root: &WatchRoot, start: u32) -> anyhow::Result<Self> {
-        root.validate()?;
+    /// A walk over the children of `xpub`, the payment key of the account `slot`, from
+    /// index `start`.
+    pub fn new(xpub: Xpub, slot: u32, start: u32) -> anyhow::Result<Self> {
         Ok(Self {
-            deriver: Deriver::new(&root.key)?,
-            root: root.path.clone(),
+            xpub,
+            root: payment_root(slot)?,
             next: start,
         })
     }
@@ -56,7 +56,7 @@ impl DerivedRange {
         while page.len() < max && self.next < HARDENED {
             page.push(Candidate {
                 path: format!("{}/{}", self.root, self.next),
-                address: self.deriver.address(self.next)?,
+                address: self.xpub.address(self.next)?,
                 payers: Vec::new(),
                 paid: None,
             });
@@ -84,8 +84,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_range_is_walked_in_bounded_pages_and_matches_private_derivation() {
-        let root = crate::derivation::watch(WORDS, "", 0).unwrap();
-        let mut range = DerivedRange::new(&root, 3).unwrap();
+        let key = crate::derivation::payment_key(WORDS, "", 0).unwrap();
+        let mut range = DerivedRange::new(key, 0, 3).unwrap();
         let first = range.next(3).await.unwrap();
         let second = range.next(2).await.unwrap();
         assert_eq!((first.len(), second.len()), (3, 2));
@@ -98,8 +98,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_range_never_reaches_hardened_indices() {
-        let root = crate::derivation::watch(WORDS, "", 0).unwrap();
-        let mut range = DerivedRange::new(&root, HARDENED - 1).unwrap();
+        let key = crate::derivation::payment_key(WORDS, "", 0).unwrap();
+        let mut range = DerivedRange::new(key, 0, HARDENED - 1).unwrap();
         assert_eq!(range.next(10).await.unwrap().len(), 1);
         assert_eq!(range.next(10).await.unwrap().len(), 0);
     }

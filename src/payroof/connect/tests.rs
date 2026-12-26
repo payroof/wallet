@@ -45,16 +45,14 @@ struct World {
 
 fn view(mode: &str, fee_bps: u16) -> Value {
     let local = local(0);
-    let mut view = json!({"id": "prj_1", "project": "shop", "mode": mode, "next_address_index": 0,
-                          "chains": [{"id": "eip155:31337", "name": "Test"}]});
-    if mode == "bip32" {
-        view["watch_root"] = json!({"family": "eip155", "path": local.watch_root.path,
-                                    "fingerprint": local.watch_root.fingerprint().unwrap()});
+    let source = if mode == "bip32" {
+        json!({"type": "bip32", "fingerprint": local.xpub.fingerprint()})
     } else {
-        view["create2"] = json!({"namespace": local.namespace_hex(), "merchant": local.merchant,
-                                 "terms": [range(0, "eip155:31337", 0, fee_bps)]});
-    }
-    view
+        json!({"type": "create2", "namespace": local.namespace_hex(), "merchant": local.merchant,
+               "terms": [range(0, "eip155:31337", 0, fee_bps)]})
+    };
+    json!({"id": "prj_1", "name": "shop", "address_source": source, "next_address_index": 0,
+           "chains": [{"id": "eip155:31337", "name": "Test"}]})
 }
 
 /// One server answering both the API and the node.
@@ -96,18 +94,21 @@ fn server(world: Arc<Mutex<World>>, mode: &'static str) -> Server {
         }
         match path {
             "/v1/recovery" if world.exists => (200, json!({"id": "rcv_1", "challenge": "c"})),
-            "/v1/recovery/rcv_1" => (200, json!({"project": "shop", "token": "prf_again"})),
+            "/v1/recovery/rcv_1" => (
+                200,
+                json!({"project": {"id": "prj_1", "name": "shop"}, "access": {"token": "prf_again"}}),
+            ),
             "/v1/projects" => {
                 world.registrations.push(body.clone());
                 match world.refuse {
                     Some((status, code)) => (status, json!({"error": code})),
                     None => (
                         201,
-                        json!({"id": "prj_1", "project": "shop", "token": "prf_new"}),
+                        json!({"project": {"id": "prj_1", "name": "shop"}, "access": {"token": "prf_new"}}),
                     ),
                 }
             }
-            "/v1/projects/shop" => (200, view(mode, world.fee_bps)),
+            "/v1/project" => (200, view(mode, world.fee_bps)),
             _ => (404, json!({"error": "not_found"})),
         }
     }))
@@ -147,10 +148,13 @@ async fn an_unused_account_is_marked_and_registered_in_either_mode() {
         };
         assert!(!recovered && *token == "prf_new" && ledger.used(0));
         let body = world.lock().unwrap().registrations[0].clone();
-        assert_eq!(body["mode"], name);
+        let source = match mode {
+            ProjectMode::Bip32 => json!({"type": name, "xpub": local(0).xpub}),
+            ProjectMode::Create2 => json!({"type": name, "namespace": local(0).namespace_hex(),
+                                           "merchant": local(0).merchant}),
+        };
+        assert_eq!(body["address_source"], source);
         assert_eq!(body["invite"], "inv_1");
-        assert_eq!(body.get("watch_root").is_some(), mode == ProjectMode::Bip32);
-        assert_eq!(body.get("create2").is_some(), mode == ProjectMode::Create2);
         server.finish();
     }
 }

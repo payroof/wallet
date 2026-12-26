@@ -3,13 +3,16 @@
 use crate::http::{bounded_json, client};
 /// The canonical form of an API origin.
 pub use crate::networks::api_origin as origin;
-use crate::payments::view::{ProjectView, valid_name};
+use crate::payments::view::ProjectView;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 const ALTCHA: &str = "/v1/altcha";
 const PROJECTS: &str = "/v1/projects";
+const PROJECT: &str = "/v1/project";
+const ADDRESSES: &str = "/v1/addresses";
+const ACCESS: &str = "/v1/access";
 const RECOVERY: &str = "/v1/recovery";
 /// The path of all pairing requests. A pairing link ends with `/<id>`.
 pub const PAIRINGS: &str = "/v1/pairings";
@@ -26,14 +29,14 @@ pub enum Route<'a> {
     Altcha,
     /// `POST`: registers a project.
     Projects,
-    /// `GET`: one project.
-    Project(&'a str),
+    /// `GET`: the project of the token, as for every route below that names none.
+    Project,
     /// `GET`: where the project was paid.
-    Addresses(&'a str),
+    Addresses,
     /// `GET`, `POST`: the project's credentials.
-    ProjectAccess(&'a str),
-    /// `DELETE`: one credential of a project.
-    AccessGrant { project: &'a str, id: &'a str },
+    Access,
+    /// `DELETE`: one credential of the project.
+    AccessGrant(&'a str),
     /// `GET`, `PUT`: a device pairing request.
     Pairing(&'a str),
     /// `POST`: starts recovery by recovery key.
@@ -48,12 +51,10 @@ impl Route<'_> {
         match self {
             Self::Altcha => ALTCHA.to_string(),
             Self::Projects => PROJECTS.to_string(),
-            Self::Project(project) => format!("{PROJECTS}/{project}"),
-            Self::Addresses(project) => format!("{PROJECTS}/{project}/addresses"),
-            Self::ProjectAccess(project) => format!("{PROJECTS}/{project}/access"),
-            Self::AccessGrant { project, id } => {
-                format!("{PROJECTS}/{project}/access/{id}")
-            }
+            Self::Project => PROJECT.to_string(),
+            Self::Addresses => ADDRESSES.to_string(),
+            Self::Access => ACCESS.to_string(),
+            Self::AccessGrant(id) => format!("{ACCESS}/{id}"),
             Self::Pairing(id) => format!("{PAIRINGS}/{id}"),
             Self::Recovery => RECOVERY.to_string(),
             Self::RecoveryAttempt(id) => format!("{RECOVERY}/{id}"),
@@ -109,7 +110,7 @@ pub struct PaidAddress {
 pub struct AddressPage {
     pub items: Vec<PaidAddress>,
     /// Passing it later returns only what was added since.
-    pub next: String,
+    pub next_cursor: String,
     pub has_more: bool,
 }
 
@@ -184,16 +185,14 @@ impl Api {
             .bearer_auth(&*self.token))
     }
     /// The project as the server describes it. Verify it before using anything of it.
-    pub async fn project(&self, name: &str) -> anyhow::Result<ProjectView> {
-        anyhow::ensure!(valid_name(name), "invalid project");
-        let response = send(self.get(Route::Project(name))?).await?;
+    pub async fn project(&self) -> anyhow::Result<ProjectView> {
+        let response = send(self.get(Route::Project)?).await?;
         Ok(serde_json::from_value(bounded_json(response).await?)?)
     }
     /// One page of the places the project was paid on, after `cursor`.
-    pub async fn addresses(&self, name: &str, cursor: Option<&str>) -> anyhow::Result<AddressPage> {
-        anyhow::ensure!(valid_name(name), "invalid project");
+    pub async fn addresses(&self, cursor: Option<&str>) -> anyhow::Result<AddressPage> {
         let mut request = self
-            .get(Route::Addresses(name))?
+            .get(Route::Addresses)?
             .query(&[("limit", ADDRESS_PAGE.to_string())]);
         if let Some(cursor) = cursor {
             request = request.query(&[("cursor", cursor)]);
@@ -201,12 +200,12 @@ impl Api {
         let page: AddressPage = serde_json::from_value(bounded_json(send(request).await?).await?)?;
         anyhow::ensure!(
             page.items.len() <= ADDRESS_PAGE
-                && (1..=1024).contains(&page.next.len())
+                && (1..=1024).contains(&page.next_cursor.len())
                 && page
                     .items
                     .iter()
                     .all(|i| i.index < crate::derivation::HARDENED)
-                && (!page.has_more || cursor != Some(page.next.as_str())),
+                && (!page.has_more || cursor != Some(page.next_cursor.as_str())),
             "invalid address page"
         );
         Ok(page)
@@ -227,29 +226,23 @@ impl Api {
         Ok(())
     }
     /// Live credentials of the project: id, name, permissions and creation time.
-    pub async fn grants(&self, project: &str) -> anyhow::Result<Value> {
-        anyhow::ensure!(valid_segment(project), "invalid project");
+    pub async fn grants(&self) -> anyhow::Result<Value> {
         let response = self
-            .call(
-                reqwest::Method::GET,
-                &Route::ProjectAccess(project).path(),
-                None,
-            )
+            .call(reqwest::Method::GET, &Route::Access.path(), None)
             .await?;
         Ok(response
-            .get("access")
+            .get("items")
             .filter(|value| value.is_array())
             .ok_or_else(|| anyhow::anyhow!("missing access list"))?
             .clone())
     }
     /// HTTP status of an authenticated read of the project. 401/403 mean this
     /// credential no longer grants access (for example, its token was revoked).
-    pub async fn access_status(&self, project: &str) -> anyhow::Result<u16> {
-        anyhow::ensure!(valid_segment(project), "invalid project");
+    pub async fn access_status(&self) -> anyhow::Result<u16> {
         self.check_origin()?;
         let response = self
             .http
-            .get(self.route(&Route::Project(project).path())?)
+            .get(self.route(&Route::Project.path())?)
             .bearer_auth(&*self.token)
             .send()
             .await?;
@@ -257,13 +250,7 @@ impl Api {
     }
     /// Issues a new credential. The returned `token` is the only copy. Callers
     /// must show it once and never store or log it.
-    pub async fn create_grant(
-        &self,
-        project: &str,
-        name: &str,
-        permissions: &[String],
-    ) -> anyhow::Result<Value> {
-        anyhow::ensure!(valid_segment(project), "invalid project");
+    pub async fn create_grant(&self, name: &str, permissions: &[String]) -> anyhow::Result<Value> {
         anyhow::ensure!(
             name.trim() == name
                 && (1..=100).contains(&name.len())
@@ -280,7 +267,7 @@ impl Api {
         let response = self
             .call(
                 reqwest::Method::POST,
-                &Route::ProjectAccess(project).path(),
+                &Route::Access.path(),
                 Some(json!({"name": name, "permissions": permissions})),
             )
             .await?;
@@ -308,14 +295,14 @@ impl Api {
             "created_at": response["created_at"], "token": response["token"],
         }))
     }
-    pub async fn revoke_grant(&self, project: &str, id: &str) -> anyhow::Result<()> {
+    pub async fn revoke_grant(&self, id: &str) -> anyhow::Result<()> {
         anyhow::ensure!(
-            valid_segment(project) && valid_segment(id) && id.starts_with("acc_"),
+            valid_segment(id) && id.starts_with("acc_"),
             "invalid access route"
         );
         self.check_origin()?;
         self.http
-            .delete(self.route(&Route::AccessGrant { project, id }.path())?)
+            .delete(self.route(&Route::AccessGrant(id).path())?)
             .bearer_auth(&*self.token)
             .send()
             .await?
@@ -351,12 +338,19 @@ pub async fn proof(
         solution,
     })
 }
-/// A new project and its first credential.
+/// The credential that registering or recovering a project ends with.
 #[derive(Deserialize)]
-pub struct Registered {
-    pub id: String,
-    pub project: String,
-    pub token: Zeroizing<String>,
+pub struct Issued {
+    access: IssuedAccess,
+}
+#[derive(Deserialize)]
+struct IssuedAccess {
+    token: Zeroizing<String>,
+}
+impl Issued {
+    pub fn into_token(self) -> Zeroizing<String> {
+        self.access.token
+    }
 }
 
 /// `POST /v1/projects` with an already built body (see `connect`).
@@ -364,16 +358,9 @@ pub async fn register(
     http: &reqwest::Client,
     origin: &str,
     body: &Value,
-) -> anyhow::Result<Registered> {
+) -> anyhow::Result<Issued> {
     let response = send(http.post(Route::Projects.url(origin)).json(body)).await?;
     Ok(serde_json::from_value(bounded_json(response).await?)?)
-}
-
-/// A credential of the project a recovery key owns.
-#[derive(Deserialize)]
-pub struct Recovered {
-    pub project: String,
-    pub token: Zeroizing<String>,
 }
 
 /// Recovers access to the account's project, found by its recovery key alone (a key
@@ -384,13 +371,13 @@ pub async fn recover(
     passphrase: &str,
     slot: u32,
     development: bool,
-) -> anyhow::Result<Option<Recovered>> {
+) -> anyhow::Result<Option<Issued>> {
     let origin = origin(raw, development)?;
     let http = client()?;
-    let recovery_key = crate::payroof::recovery::public(mnemonic, passphrase, slot)?;
+    let recovery_public_key = crate::payroof::recovery::public(mnemonic, passphrase, slot)?;
     let altcha = proof(&http, &origin, "recovery").await?;
     let request = json!({
-        "recovery_key": {"algorithm": "ed25519", "public_key": recovery_key},
+        "recovery_public_key": recovery_public_key,
         "altcha": altcha
     });
     let response = match send(http.post(Route::Recovery.url(&origin)).json(&request)).await {
@@ -461,14 +448,11 @@ mod credential_routes {
                 );
                 assert!(!request.to_ascii_lowercase().contains("content-type:"));
                 if step == 0 {
-                    assert!(request.starts_with("GET /v1/projects/store/access HTTP/1.1\r\n"));
-                    let body = json!({"access":[{"id":"acc_store","name":"Stor shop","permissions":["references","webhooks"],"created_at":"2026-10-09T00:00:00Z"}]}).to_string();
+                    assert!(request.starts_with("GET /v1/access HTTP/1.1\r\n"));
+                    let body = json!({"items":[{"id":"acc_store","name":"Stor shop","permissions":["references","webhooks"],"created_at":"2026-10-09T00:00:00Z"}]}).to_string();
                     write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
                 } else {
-                    assert!(
-                        request
-                            .starts_with("DELETE /v1/projects/store/access/acc_store HTTP/1.1\r\n")
-                    );
+                    assert!(request.starts_with("DELETE /v1/access/acc_store HTTP/1.1\r\n"));
                     socket.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
                 }
             }
@@ -480,15 +464,12 @@ mod credential_routes {
             true,
         )
         .unwrap();
-        let grants = api.grants("store").await.unwrap();
+        let grants = api.grants().await.unwrap();
         assert_eq!(grants[0]["name"], "Stor shop");
         assert!(grants[0].get("token").is_none());
-        api.revoke_grant("store", "acc_store").await.unwrap();
-        for project in ["../store", "store?query=x", "store/access"] {
-            assert!(api.grants(project).await.is_err());
-        }
+        api.revoke_grant("acc_store").await.unwrap();
         for id in ["acc_bad?query=x", "acc_bad/other", "tok_store", "access"] {
-            assert!(api.revoke_grant("store", id).await.is_err());
+            assert!(api.revoke_grant(id).await.is_err());
         }
         server.join().unwrap();
     }
@@ -511,7 +492,7 @@ mod credential_routes {
                     request.push(byte[0]);
                 }
                 let head = String::from_utf8(request).unwrap();
-                assert!(head.starts_with("POST /v1/projects/store/access HTTP/1.1\r\n"));
+                assert!(head.starts_with("POST /v1/access HTTP/1.1\r\n"));
                 let length: usize = head
                     .to_ascii_lowercase()
                     .lines()
@@ -539,14 +520,13 @@ mod credential_routes {
         )
         .unwrap();
         let perms = vec!["references".to_string(), "addresses".to_string()];
-        let grant = api.create_grant("store", "Cashier", &perms).await.unwrap();
+        let grant = api.create_grant("Cashier", &perms).await.unwrap();
         assert_eq!(grant["id"], "acc_new");
         assert_eq!(grant["token"], "prf_new");
-        assert!(api.create_grant("store", "Cashier", &perms).await.is_err());
+        assert!(api.create_grant("Cashier", &perms).await.is_err());
         let one = |p: &str| vec![p.to_string()];
-        assert!(api.create_grant("../x", "Cashier", &perms).await.is_err());
         for name in ["", " pad ", "bad\nname", &"x".repeat(101)] {
-            assert!(api.create_grant("store", name, &perms).await.is_err());
+            assert!(api.create_grant(name, &perms).await.is_err());
         }
         for p in [
             vec![],
@@ -554,7 +534,7 @@ mod credential_routes {
             one("paths"),
             one("holdings"),
         ] {
-            assert!(api.create_grant("store", "Cashier", &p).await.is_err());
+            assert!(api.create_grant("Cashier", &p).await.is_err());
         }
         server.join().unwrap();
     }
@@ -615,7 +595,7 @@ mod credential_routes {
                         let request: Value = serde_json::from_slice(&body).unwrap();
                         assert!(request.get("project").is_none());
                         assert_eq!(
-                            request["recovery_key"]["public_key"],
+                            request["recovery_public_key"],
                             crate::payroof::recovery::public(WORDS, "", 0).unwrap()
                         );
                         assert!(request["altcha"]["solution"].is_object());
@@ -642,7 +622,8 @@ mod credential_routes {
                             "payroof-recovery-v2\n{expected_origin}\nrec_fixture\nfixture-challenge\n"
                         );
                         key.verify_strict(message.as_bytes(), &signature).unwrap();
-                        json!({"project":"manual","token":"fixture-token"})
+                        json!({"project":{"id":"prj_1","name":"manual"},
+                               "access":{"id":"acc_1","token":"fixture-token"}})
                     }
                     _ => unreachable!(),
                 };
@@ -651,8 +632,7 @@ mod credential_routes {
             }
         });
         let result = recover(&origin, WORDS, "", 0, true).await.unwrap().unwrap();
-        assert_eq!(*result.token, "fixture-token");
-        assert_eq!(result.project, "manual");
+        assert_eq!(*result.into_token(), "fixture-token");
         server.join().unwrap();
     }
 
@@ -704,17 +684,10 @@ mod credential_routes {
     fn routes_are_built_in_one_place() {
         assert_eq!(Route::Altcha.path(), "/v1/altcha");
         assert_eq!(Route::Projects.path(), "/v1/projects");
-        assert_eq!(Route::Project("p").path(), "/v1/projects/p");
-        assert_eq!(Route::Addresses("p").path(), "/v1/projects/p/addresses");
-        assert_eq!(Route::ProjectAccess("p").path(), "/v1/projects/p/access");
-        assert_eq!(
-            Route::AccessGrant {
-                project: "p",
-                id: "acc_1"
-            }
-            .path(),
-            "/v1/projects/p/access/acc_1"
-        );
+        assert_eq!(Route::Project.path(), "/v1/project");
+        assert_eq!(Route::Addresses.path(), "/v1/addresses");
+        assert_eq!(Route::Access.path(), "/v1/access");
+        assert_eq!(Route::AccessGrant("acc_1").path(), "/v1/access/acc_1");
         assert_eq!(Route::Pairing("pair_x").path(), "/v1/pairings/pair_x");
         assert_eq!(Route::Recovery.path(), "/v1/recovery");
         assert_eq!(

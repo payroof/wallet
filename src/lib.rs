@@ -5,7 +5,7 @@
 //!
 //! | Area | Modules |
 //! | --- | --- |
-//! | Keys and storage | [`mnemonic`], [`derivation`], [`watch_root`], [`vault`], [`secret`], [`state`] |
+//! | Keys and storage | [`mnemonic`], [`derivation`], [`xpub`], [`vault`], [`secret`], [`state`] |
 //! | Chain access (your own RPC node) | [`rpc`], [`balance`], [`networks`], [`providers`], [`http`] |
 //! | Payment data of Payroof projects | [`payments`], [`create2`] |
 //! | Signing and sending | [`spending`], [`defaults`], [`send`] |
@@ -58,7 +58,7 @@ pub mod state;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod vault;
-pub mod watch_root;
+pub mod xpub;
 
 #[cfg(feature = "ffi")]
 uniffi::setup_scaffolding!();

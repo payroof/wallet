@@ -3,7 +3,6 @@
 //! out addresses it had handed out before.
 use super::view::Local;
 use crate::create2::{self, Terms};
-use crate::derivation::Deriver;
 use crate::ids::{AssetId, ChainId};
 use crate::rpc::{check_chain, parse_quantity, rpc_many};
 use num_bigint::BigUint;
@@ -37,10 +36,9 @@ pub async fn probe(
     development: bool,
 ) -> anyhow::Result<Trace> {
     anyhow::ensure!(!chains.is_empty(), "no network to look at");
-    let deriver = Deriver::new(&local.watch_root.key)?;
     let mut addresses = Vec::new();
     for index in 0..PROBED {
-        addresses.push(deriver.address(index)?);
+        addresses.push(local.xpub.address(index)?);
     }
     for terms in terms {
         let hash = terms.init_code_hash()?;

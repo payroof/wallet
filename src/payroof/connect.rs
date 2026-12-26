@@ -66,7 +66,7 @@ const REGISTRATION_REFUSALS: [&str; 4] = [
     "registration_closed",
 ];
 /// The server already holds these keys: nothing to register, only to recover.
-const TAKEN: [&str; 3] = ["project_exists", "watch_root_in_use", "namespace_in_use"];
+const TAKEN: [&str; 2] = ["project_exists", "address_source_in_use"];
 
 async fn recovered(
     mnemonic: &str,
@@ -76,7 +76,7 @@ async fn recovered(
     origin: &str,
     ledger: &dyn Ledger,
 ) -> anyhow::Result<Option<Outcome>> {
-    let Some(access) = api::recover(
+    let Some(issued) = api::recover(
         origin,
         mnemonic,
         passphrase,
@@ -87,7 +87,8 @@ async fn recovered(
     else {
         return Ok(None);
     };
-    let view = view_of(origin, &access.project, &access.token, request.development).await?;
+    let token = issued.into_token();
+    let view = view_of(origin, &token, request.development).await?;
     ledger.set_used(local.slot, true)?;
     let other = ledger
         .stored(local.slot)
@@ -97,22 +98,17 @@ async fn recovered(
     } else {
         Outcome::Connected {
             origin: origin.to_string(),
-            token: access.token,
+            token,
             view: Box::new(view),
             recovered: true,
         }
     }))
 }
 
-async fn view_of(
-    origin: &str,
-    name: &str,
-    token: &str,
-    development: bool,
-) -> anyhow::Result<ProjectView> {
+async fn view_of(origin: &str, token: &str, development: bool) -> anyhow::Result<ProjectView> {
     let pin = Api::pin(origin, development)?;
     Api::new(origin, token.to_string(), pin, development)?
-        .project(name)
+        .project()
         .await
 }
 
@@ -144,26 +140,26 @@ pub async fn connect(
     }
     let http = crate::http::client()?;
     let altcha = api::proof(&http, &origin, "project").await?;
-    let recovery_key = crate::payroof::recovery::public(mnemonic, passphrase, slot)?;
+    let recovery_public_key = crate::payroof::recovery::public(mnemonic, passphrase, slot)?;
     let mut body = json!({
-        "project": request.name,
-        "recovery_key": {"algorithm": "ed25519", "public_key": recovery_key},
-        "mode": request.mode,
+        "name": request.name,
+        "recovery_public_key": recovery_public_key,
+        "address_source": match request.mode {
+            ProjectMode::Bip32 => json!({"type": "bip32", "xpub": local.xpub}),
+            ProjectMode::Create2 => json!({
+                "type": "create2",
+                "namespace": local.namespace_hex(),
+                "merchant": local.merchant
+            }),
+        },
         "altcha": altcha
     });
-    match request.mode {
-        ProjectMode::Bip32 => body["watch_root"] = serde_json::to_value(&local.watch_root)?,
-        ProjectMode::Create2 => {
-            body["create2"] =
-                json!({"namespace": local.namespace_hex(), "merchant": local.merchant});
-        }
-    }
     if let Some(invite) = request.invite {
         body["invite"] = json!(invite);
     }
     ledger.set_used(slot, true)?;
-    let registered = match api::register(&http, &origin, &body).await {
-        Ok(registered) => registered,
+    let token = match api::register(&http, &origin, &body).await {
+        Ok(issued) => issued.into_token(),
         Err(error) => {
             let Some(refused) = error.downcast_ref::<Refused>() else {
                 return Err(error);
@@ -185,16 +181,10 @@ pub async fn connect(
             return Err(error);
         }
     };
-    let view = view_of(
-        &origin,
-        &registered.project,
-        &registered.token,
-        request.development,
-    )
-    .await?;
+    let view = view_of(&origin, &token, request.development).await?;
     Ok(Outcome::Connected {
         origin,
-        token: registered.token,
+        token,
         view: Box::new(view),
         recovered: false,
     })

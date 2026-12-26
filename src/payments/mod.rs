@@ -22,15 +22,15 @@ pub(crate) mod testing;
 pub mod view;
 
 use crate::create2::{self, Terms};
-use crate::derivation::{Deriver, HARDENED};
-use crate::watch_root::WatchRoot;
+use crate::derivation::HARDENED;
+use crate::xpub::Xpub;
 use runs::Runs;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use view::{ChainInfo, Local, ProjectMode, ProjectView, Quota};
 
 /// The format of `payments.json`.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// The most a stored file may weigh.
 const MAX_FILE: usize = 64 << 20;
 
@@ -42,7 +42,7 @@ pub enum BlockedCode {
     OtherProject,
     WrongMode,
     IndexDecreased,
-    WatchRoot,
+    PaymentKey,
     Namespace,
     Merchant,
     Factory,
@@ -123,7 +123,7 @@ pub struct Project {
     pub origin: String,
     /// Unique on its server: with the origin it names the connection.
     pub id: String,
-    /// The label in the API's paths.
+    /// Its label. Other projects may have the same.
     pub name: String,
     pub mode: Option<ProjectMode>,
     #[serde(default)]
@@ -135,8 +135,8 @@ pub struct Project {
     /// The address list was restarted and has not been read to its end since.
     #[serde(default)]
     pub restarted: bool,
-    /// The account's public payment root.
-    pub watch_root: WatchRoot,
+    /// The account's public payment key.
+    pub xpub: Xpub,
     pub namespace: String,
     pub merchant: String,
     #[serde(default)]
@@ -180,7 +180,7 @@ impl Project {
             blocked: None,
             unverified: false,
             restarted: false,
-            watch_root: local.watch_root.clone(),
+            xpub: local.xpub.clone(),
             namespace: local.namespace_hex(),
             merchant: local.merchant.clone(),
             ranges: Vec::new(),
@@ -206,8 +206,8 @@ impl Project {
                     new.fee_bps > 0 && !self.ranges.iter().any(|old| old.terms() == new.terms())
                 });
                 self.id.clone_from(&view.id);
-                self.name.clone_from(&view.project);
-                self.mode = Some(view.mode);
+                self.name.clone_from(&view.name);
+                self.mode = Some(view.address_source.mode());
                 self.ranges = ranges;
                 self.next_address_index = view.next_address_index;
                 self.chains.clone_from(&view.chains);
@@ -223,8 +223,8 @@ impl Project {
                 if self.id.is_empty() && view::valid_id(&view.id) {
                     self.id.clone_from(&view.id);
                 }
-                if self.name.is_empty() && view::valid_name(&view.project) {
-                    self.name.clone_from(&view.project);
+                if self.name.is_empty() && view::valid_name(&view.name) {
+                    self.name.clone_from(&view.name);
                 }
                 if !self.blocked.as_ref().is_some_and(Blocked::permanent) {
                     self.blocked = Some(blocked.clone());
@@ -374,7 +374,6 @@ impl Project {
     pub fn addresses(&self) -> anyhow::Result<Addresses<'_>> {
         Ok(Addresses {
             project: self,
-            deriver: Deriver::new(&self.watch_root.key)?,
             namespace: parse_word(&self.namespace)?,
         })
     }
@@ -394,11 +393,8 @@ impl Project {
     }
 
     fn validate(&self) -> anyhow::Result<()> {
-        self.watch_root.validate()?;
         anyhow::ensure!(
-            self.slot < HARDENED
-                && self.watch_root.path == crate::derivation::payment_root(self.slot)?
-                && self.next_address_index <= HARDENED,
+            self.slot < HARDENED && self.next_address_index <= HARDENED,
             "invalid project state"
         );
         parse_word(&self.namespace)?;
@@ -426,7 +422,6 @@ pub fn parse_word(text: &str) -> anyhow::Result<[u8; 32]> {
 /// Derives the address of an index, per chain.
 pub struct Addresses<'a> {
     project: &'a Project,
-    deriver: Deriver,
     namespace: [u8; 32],
 }
 
@@ -434,7 +429,7 @@ impl Addresses<'_> {
     /// `None` when the project has no address of `index` on `chain`.
     pub fn get(&self, chain: &str, index: u32) -> anyhow::Result<Option<String>> {
         match self.project.mode {
-            Some(ProjectMode::Bip32) => Ok(Some(self.deriver.address(index)?)),
+            Some(ProjectMode::Bip32) => Ok(Some(self.project.xpub.address(index)?)),
             Some(ProjectMode::Create2) => self
                 .project
                 .range(chain, index)
@@ -450,6 +445,12 @@ impl Addresses<'_> {
             None => Ok(None),
         }
     }
+}
+
+/// The one field every version of the file has.
+#[derive(Deserialize)]
+struct Format {
+    version: u32,
 }
 
 /// All projects of the wallet: the content of `payments.json`.
@@ -474,8 +475,14 @@ impl Book {
             return Ok(Self::default());
         }
         anyhow::ensure!(text.len() <= MAX_FILE, "file too large");
+        let Format { version } = serde_json::from_str(text)?;
+        // Only a copy of what the server and the chain know: connecting the account again
+        // rebuilds it. A file of a later wallet is refused, so it is not overwritten.
+        if version < VERSION {
+            return Ok(Self::default());
+        }
+        anyhow::ensure!(version == VERSION, "unknown payments version");
         let book: Self = serde_json::from_str(text)?;
-        anyhow::ensure!(book.version == VERSION, "unknown payments version");
         for (i, project) in book.projects.iter().enumerate() {
             project.validate()?;
             anyhow::ensure!(

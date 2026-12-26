@@ -10,7 +10,7 @@ final class ProjectModelTests: XCTestCase {
       {"slot":2,"origin":"https://api.example","id":"prj_1","name":"shop","mode":"create2",
        "blocked":{"code":"not_verified","reason":"Not looked at yet"},"unverified":true,
        "merchant":"0x1111111111111111111111111111111111111111","next_address_index":7,"known":2,
-       "quota":{"unpaid":1,"limit":100,"permanent":0},"chains":[],
+       "quota":{"unpaid":1,"unpaid_limit":100,"permanent":0},"chains":[],
        "terms":[{"chain":"eip155:1","from_index":0,"factory":"0x22","fee_bps":100,
                  "fee_recipient":"0x33","acknowledged":true}],
        "fee_warnings":[{"chain":"eip155:1","from_index":5,"old_fee_bps":100,"fee_bps":250,

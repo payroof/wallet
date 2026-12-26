@@ -12,7 +12,7 @@ enum StoreLinks {
 
 /// Creates a Stor store for the project from a Google Sheet: share the sheet with the
 /// Stor server's address, pick the store's address, paste the sheet. Create does the rest
-/// (the sheet gets its tabs, and its Payments tab this project's URL and a key that can
+/// (the sheet gets its tabs, and its Payments tab the server's URL and a key that can
 /// only create payment addresses). The Stor server is ours unless changed, so it is
 /// folded away.
 struct NewStoreSheet: View {
@@ -239,7 +239,7 @@ struct ConnectStoreSheet: View {
         .fixedSize(horizontal: false, vertical: true)
       PaymentsValue(
         name: "URL", value: url,
-        detail: "Your payment server and project: where the store's payments go."
+        detail: "Your payment server. The KEY tells it which project is paid."
       )
       PaymentsValue(
         name: "KEY", value: key,

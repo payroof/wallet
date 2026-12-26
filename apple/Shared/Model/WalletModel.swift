@@ -35,7 +35,7 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
   var generatedWords = ""
   /// A newly created API token, handed to the view that asked. Cleared on lock.
   var issuedToken = ""
-  /// The project URL issued with a store's key, for the same view. Cleared on lock.
+  /// The payment server's URL issued with a store's key, for the same view. Cleared on lock.
   var issuedStoreURL = ""
   /// An export document the view asked for, to be saved. Cleared on lock.
   var exportedPayments: String?

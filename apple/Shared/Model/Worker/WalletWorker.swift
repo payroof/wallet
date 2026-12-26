@@ -43,7 +43,7 @@ actor WalletWorker {
     var run: SendRun?
     /// A newly created API token, shown once. Never part of the snapshot.
     var token: String?
-    /// The project URL that goes with a store's new key.
+    /// The payment server's URL that goes with a store's new key.
     var storeURL: String?
     /// The most that can be sent of an asset (atomic), as Review would plan it.
     var maximum: SendLimit?

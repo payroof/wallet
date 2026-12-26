@@ -109,7 +109,7 @@ fn page(cursor: Option<&str>) -> (u16, Value) {
     };
     (
         200,
-        json!({"items": items, "next": next, "has_more": has_more}),
+        json!({"items": items, "next_cursor": next, "has_more": has_more}),
     )
 }
 
@@ -150,7 +150,7 @@ fn server(world: Arc<Mutex<World>>, mode: &'static str) -> Server {
             .unwrap();
             return (200, serde_json::to_value(challenge).unwrap());
         }
-        if let Some(query) = path.strip_prefix("/v1/projects/shop/addresses") {
+        if let Some(query) = path.strip_prefix("/v1/addresses") {
             let cursor = query.split_once("cursor=").map(|(_, c)| c);
             if cursor.is_some_and(|c| world.rejected.contains(&c)) {
                 return (400, json!({"error": "invalid_cursor"}));
@@ -160,26 +160,27 @@ fn server(world: Arc<Mutex<World>>, mode: &'static str) -> Server {
         let local = local(0);
         match path {
             "/v1/recovery" if world.registered => (200, json!({"id": "rcv_1", "challenge": "c"})),
-            "/v1/recovery/rcv_1" => (200, json!({"project": "shop", "token": "prf_again"})),
+            "/v1/recovery/rcv_1" => (
+                200,
+                json!({"project": {"id": "prj_1", "name": "shop"}, "access": {"token": "prf_again"}}),
+            ),
             "/v1/projects" => {
                 world.broken_chain = world.breaks_after_registration;
                 (
                     201,
-                    json!({"id": "prj_1", "project": "shop", "token": "prf_new"}),
+                    json!({"project": {"id": "prj_1", "name": "shop"}, "access": {"token": "prf_new"}}),
                 )
             }
-            "/v1/projects/shop" => {
-                let mut view = json!({"id": "prj_1", "project": "shop", "mode": mode,
-                    "next_address_index": 0, "chains": [{"id": CHAIN, "name": "Test"}]});
-                if mode == "bip32" {
-                    view["watch_root"] = json!({"family": "eip155",
-                        "path": local.watch_root.path,
-                        "fingerprint": local.watch_root.fingerprint().unwrap()});
+            "/v1/project" => {
+                let source = if mode == "bip32" {
+                    json!({"type": "bip32", "fingerprint": local.xpub.fingerprint()})
                 } else {
-                    view["create2"] = json!({"namespace": local.namespace_hex(),
+                    json!({"type": "create2", "namespace": local.namespace_hex(),
                         "merchant": local.merchant,
-                        "terms": [range(0, CHAIN, 0, world.fee_bps)]});
-                }
+                        "terms": [range(0, CHAIN, 0, world.fee_bps)]})
+                };
+                let view = json!({"id": "prj_1", "name": "shop", "address_source": source,
+                    "next_address_index": 0, "chains": [{"id": CHAIN, "name": "Test"}]});
                 (200, view)
             }
             _ => (404, json!({"error": "not_found"})),

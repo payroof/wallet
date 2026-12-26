@@ -84,7 +84,7 @@ an RPC log scan, each falling back on error. Native transfers are only scanned b
 Swift stores history per network and account and merges it with locally signed sends.
 
 The Rust core is the security authority for everything above: `src/` holds
-derivation (`derivation`, `watch_root`), the vault (`vault`, `secret`), RPC reads
+derivation (`derivation`, `xpub`), the vault (`vault`, `secret`), RPC reads
 (`balance`, `price`), provider key resolution (`providers`), local activity (`history`, keyed `indexer` sources), the send engine (`send`: `plan` for funding
 sources and gas payers, `source` for feeds of payment addresses, `run` for confirmed steps in
 journaled rounds, `capability`, `eip712` and `abi` for what a token supports and its typed
@@ -132,7 +132,7 @@ draws.
 
 | Module | Role |
 |---|---|
-| `mnemonic`, `derivation`, `watch_root`, `vault`, `secret`, `state` | keys, public derivation, encrypted vault, unlock session |
+| `mnemonic`, `derivation`, `xpub`, `vault`, `secret`, `state` | keys, public derivation, encrypted vault, unlock session |
 | `http`, `rpc`, `balance`, `networks`, `providers`, `history`, `price` | untrusted network access, JSON-RPC (single and batched), balances, activity |
 | `spending`, `send` | signing (EIP-155 and EIP-1559), the send engine: sources, plan, run, view |
 | `screening`, `amount` | screening, exact amounts |

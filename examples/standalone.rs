@@ -26,10 +26,10 @@ async fn main() -> anyhow::Result<()> {
     assert_eq!(&*vault.read(&key)?, words.as_bytes());
 
     // 2. Addresses. The account's own are m/44'/60'/0'/0/i. Deposit addresses are
-    //    m/44'/60'/0'/1/i and can be derived from the public watch root alone.
+    //    m/44'/60'/0'/1/i and can be derived from the public key alone.
     let own = derivation::address(&words, "", "m/44'/60'/0'/0/0")?;
-    let root = derivation::watch(&words, "", 0)?;
-    let deposit = derivation::derive_evm_address(&root.key, 7)?;
+    let xpub = derivation::payment_key(&words, "", 0)?;
+    let deposit = xpub.address(7)?;
     println!(
         "own address      {own}\ndeposit address  {deposit} (index 7, from the public key only)"
     );
@@ -74,7 +74,7 @@ async fn main() -> anyhow::Result<()> {
         mode: Mode::Eip1559,
         development: false,
         own: vec![("m/44'/60'/0'/0/0".into(), own)],
-        feed: Box::new(DerivedRange::new(&root, 0)?),
+        feed: Box::new(DerivedRange::new(xpub, 0, 0)?),
         settings,
         list: AddressList::default(),
         prices: None,

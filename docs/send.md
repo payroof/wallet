@@ -66,7 +66,7 @@ Either way memory is bounded by `max_sources`.
 
 ## Collecting from deposit contracts
 
-Wallet 0.7 supports the Payroof 0.9 build only. Its CREATE2 factory is
+Wallet 0.8 supports the contracts of Payroof 0.9 and 0.10 only. Its CREATE2 factory is
 `0x8761e36e97d902EdAd5c0766558109B66aAA63E8`. Check the
 [network deployment records](https://payroof.github.io/payroof/contracts) and
 [review status](https://payroof.github.io/payroof/contract-review) before use.
