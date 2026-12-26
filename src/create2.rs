@@ -10,9 +10,9 @@ use std::sync::LazyLock;
 
 /// The one deposit factory this version knows: the same address on every chain, deployed
 /// through the deterministic deployment proxy.
-pub const DEPLOYED_FACTORY: &str = "0x614f5c0e496c08820d5e4db852f812429b8fe333";
+pub const DEPLOYED_FACTORY: &str = "0x8761e36e97d902edad5c0766558109b66aaa63e8";
 const FACTORY_RUNTIME_HASH: &str =
-    "0x278f4f53a94372f9d01f6d82754773e69e6c063a9c66f6d0cdbe4061322e7bc8";
+    "0x09ba931ce29f5bfa310264a50952b123b9f51223c94d4e04d3b283caa25f4ae5";
 /// The highest fee a deposit contract accepts.
 pub const MAX_FEE_BPS: u16 = 500;
 /// Parts of a whole a fee rate is given in.

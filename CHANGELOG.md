@@ -3,6 +3,13 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog, and the project follows Semantic Versioning.
 
+## [0.7.0] - 2026-12-26
+
+### Breaking
+
+- Pin the Solidity 0.9.0 factory and deposit creation code for Payroof 0.9.0. This is
+  the only supported CREATE2 build. Check the runtime and deposit hashes before sweeping.
+
 ## [0.6.0] - 2026-12-26
 
 ### Breaking
