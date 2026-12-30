@@ -31,6 +31,7 @@ struct Case {
     support: Support,
     budget: Option<BigUint>,
     worth: Option<Worth>,
+    data_fees: DataFees,
 }
 
 impl Case {
@@ -48,6 +49,7 @@ impl Case {
             },
             budget: None,
             worth: None,
+            data_fees: DataFees::default(),
         }
     }
     fn max(holders: Vec<Holder>) -> Self {
@@ -75,6 +77,7 @@ impl Case {
             max_fee_per_gas: fee,
             expected_fee_per_gas: fee,
             top_up_gas: 100,
+            data_fees: &self.data_fees,
             support: self.support,
             fee_budget: self.budget.as_ref(),
             max_fee_percent: 25,
@@ -500,4 +503,56 @@ fn worth_reads_plain_decimals_only() {
         assert!(Worth::new(bad, "1", 6).is_none(), "{bad}");
         assert!(Worth::new("1", bad, 6).is_none(), "{bad}");
     }
+}
+
+#[test]
+fn the_data_fee_is_set_aside_wherever_a_transaction_is_paid_for() {
+    let data_fees = DataFees {
+        coin: n(10),
+        transfer: n(20),
+        authorization: n(30),
+        permit: n(40),
+        transfer_from: n(50),
+    };
+    let with = |case: Case| Case {
+        data_fees: data_fees.clone(),
+        ..case
+    };
+    // Everything of the coin: the balance less the gas and the data fee.
+    let plan = with(Case {
+        native_asset: true,
+        ..Case::max(vec![holder(0, NATIVE, NATIVE)])
+    })
+    .plan();
+    assert_eq!(plan.amount, n(NATIVE - 1_010));
+    assert_eq!(plan.steps[0].data_fee, n(10));
+    assert_eq!(plan.maximum_fee, n(1_010));
+    // The expected fee counts the quote, not its margin.
+    assert_eq!(plan.expected_fee, n(805));
+    // Coin for the gas alone does not make an address pay for itself.
+    let none = Support::default();
+    let token = |native, support| {
+        with(Case {
+            support,
+            ..Case::max(vec![holder(0, 500, native), holder(1, 0, NATIVE)])
+        })
+        .plan()
+    };
+    assert_eq!(kinds(&token(1_020, none)), [Kind::Transfer]);
+    let plan = token(1_019, none);
+    assert_eq!(kinds(&plan), [Kind::TopUp, Kind::Transfer]);
+    assert_eq!(plan.steps[0].amount, n(1));
+    assert_eq!(plan.maximum_fee, n(110 + 1_020));
+    let signed = |authorization, permit| {
+        token(
+            0,
+            Support {
+                authorization,
+                permit,
+            },
+        )
+        .maximum_fee
+    };
+    assert_eq!(signed(true, false), n(150_030));
+    assert_eq!(signed(false, true), n(240_090));
 }

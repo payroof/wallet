@@ -2,7 +2,8 @@
 //! user change the plan, and hands the confirmed plan to a [`Run`].
 use super::found::{Choices, Found};
 use super::plan::{
-    self, GAS_PAD_PERCENT, Holder, Input, Kind, Outcome, Plan, Problem, Skip, Support, Want, Worth,
+    self, DataFees, GAS_PAD_PERCENT, Holder, Input, Kind, Outcome, Plan, Problem, Skip, Support,
+    Want, Worth,
 };
 use super::run::Run;
 use super::settings::Settings;
@@ -11,6 +12,7 @@ use super::view::{self, Filter, View};
 use crate::abi::{self, hex_data, normalize_address};
 use crate::balance::balance_call;
 use crate::capability::{self, Capability};
+use crate::data_fee;
 use crate::ids::{AssetId, ChainId};
 use crate::rpc::{check_chain, parse_quantity, rpc, rpc_many};
 use crate::screening::{AddressList, Config, Screener, Subject, Verdict};
@@ -61,6 +63,29 @@ pub struct Request {
     pub all: bool,
     /// An address (derivation path) to draw on first.
     pub prefer: Option<String>,
+}
+
+impl Request {
+    /// The recipient and the amount (`None` for everything), if they can be sent.
+    fn check(&self, asset: &AssetId) -> anyhow::Result<(String, Option<BigUint>)> {
+        let recipient = normalize_address(&self.to)?;
+        anyhow::ensure!(recipient != abi::ZERO_ADDRESS, "zero recipient");
+        // Tokens sent to their own contract are lost.
+        anyhow::ensure!(
+            asset.contract() != Some(recipient.as_str()),
+            "the recipient is the token"
+        );
+        let amount = match (&self.amount, self.all) {
+            (Some(amount), false) => {
+                let amount = crate::assets::atomic(amount)?;
+                anyhow::ensure!(amount > BigUint::default(), "positive amount required");
+                Some(amount)
+            }
+            (None, true) => None,
+            _ => anyhow::bail!("an amount or everything"),
+        };
+        Ok((recipient, amount))
+    }
 }
 
 /// Changes to one step of the plan, where changing it is safe.
@@ -478,19 +503,9 @@ impl Engine {
             {
                 // One estimate serves every source: a coin transfer to the recipient costs
                 // the same from any address (more than 21000 only for a contract recipient).
-                let from = &self.found[fresh[0]];
-                let gas = match rpc(
-                    &self.http,
-                    self.endpoint(),
-                    "eth_estimateGas",
-                    json!([{"from": from.address, "to": recipient, "value": "0x1"}, "latest"]),
-                )
-                .await
-                {
-                    Ok(answer) => padded(&answer).unwrap_or(TRANSFER_GAS).max(TRANSFER_GAS),
-                    Err(error) if error.is::<crate::rpc::Rejected>() => TRANSFER_GAS,
-                    Err(error) => return Err(error),
-                };
+                let gas = self
+                    .coin_gas(&self.found[fresh[0]].address, recipient)
+                    .await?;
                 for i in fresh {
                     self.found[i].gas = Some(gas);
                     let path = self.found[i].path.clone();
@@ -501,10 +516,14 @@ impl Engine {
         Ok(())
     }
 
-    /// Gas of a plain coin transfer to one of the sources, for top-ups.
+    /// Gas of a plain coin transfer to one of the sources, for top-ups. More than 21000 on
+    /// networks that count more than the transfer in it (Arbitrum).
     async fn top_up_gas(&mut self) -> anyhow::Result<u32> {
         if let Some(gas) = self.top_up_gas {
             return Ok(gas);
+        }
+        if self.asset.contract().is_none() {
+            return Ok(TRANSFER_GAS);
         }
         let from = self
             .found
@@ -512,25 +531,40 @@ impl Engine {
             .filter(|f| f.native > BigUint::default())
             .max_by(|a, b| a.native.cmp(&b.native));
         let target = self.found.iter().find(|f| f.balance > BigUint::default());
-        let gas = match (from, target) {
-            (Some(from), Some(target)) => {
-                match rpc(
-                    &self.http,
-                    self.endpoint(),
-                    "eth_estimateGas",
-                    json!([{"from": from.address, "to": target.address, "value": "0x1"}, "latest"]),
-                )
-                .await
-                {
-                    Ok(answer) => padded(&answer).unwrap_or(TRANSFER_GAS).max(TRANSFER_GAS),
-                    Err(error) if error.is::<crate::rpc::Rejected>() => TRANSFER_GAS,
-                    Err(error) => return Err(error),
-                }
-            }
-            _ => TRANSFER_GAS,
+        let (Some(from), Some(target)) = (from, target) else {
+            // Nothing to top up, or nobody to do it, among the sources read so far.
+            return Ok(TRANSFER_GAS);
         };
+        let gas = self.coin_gas(&from.address, &target.address).await?;
         self.top_up_gas = Some(gas);
         Ok(gas)
+    }
+
+    /// Gas limit of a transfer of the coin.
+    async fn coin_gas(&self, from: &str, to: &str) -> anyhow::Result<u32> {
+        let params = json!([{"from": from, "to": to, "value": "0x1"}, "latest"]);
+        match rpc(&self.http, self.endpoint(), "eth_estimateGas", params).await {
+            Ok(answer) => Ok(padded(&answer).unwrap_or(TRANSFER_GAS).max(TRANSFER_GAS)),
+            Err(error) if error.is::<crate::rpc::Rejected>() => Ok(TRANSFER_GAS),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// What the transactions a plan may hold pay for their data, by the size of their calls.
+    async fn data_fees(&self) -> anyhow::Result<DataFees> {
+        let words = |count: usize| 4 + 32 * count;
+        // `transfer`, `transferWithAuthorization`, `permit` and `transferFrom`.
+        let sizes = [0, words(2), words(9), words(7), words(3)];
+        let fees = data_fee::quote(&self.http, self.endpoint(), &sizes).await?;
+        let [coin, transfer, authorization, permit, transfer_from] =
+            <[BigUint; 5]>::try_from(fees).map_err(|_| anyhow::anyhow!("missing data fee"))?;
+        Ok(DataFees {
+            coin,
+            transfer,
+            authorization,
+            permit,
+            transfer_from,
+        })
     }
 
     /// The holders the planner works from.
@@ -563,17 +597,7 @@ impl Engine {
     /// everything), screens and simulates them, and builds the plan. Nothing is signed.
     pub async fn plan(&mut self, request: &Request) -> anyhow::Result<Planned> {
         self.draft = None;
-        let recipient = normalize_address(&request.to)?;
-        anyhow::ensure!(recipient != abi::ZERO_ADDRESS, "zero recipient");
-        let amount = match (&request.amount, request.all) {
-            (Some(amount), false) => {
-                let amount = crate::assets::atomic(amount)?;
-                anyhow::ensure!(amount > BigUint::default(), "positive amount required");
-                Some(amount)
-            }
-            (None, true) => None,
-            _ => anyhow::bail!("an amount or everything"),
-        };
+        let (recipient, amount) = request.check(&self.asset)?;
         let want = amount.as_ref().map_or(Want::Max, Want::Amount);
         check_chain(&self.http, self.endpoint(), &self.chain.to_string()).await?;
         let quote = spending::quote_fee(&self.http, self.endpoint(), self.mode).await?;
@@ -597,11 +621,7 @@ impl Engine {
                 "unknown preferred path"
             );
         }
-        let top_up_gas = if self.asset.contract().is_some() {
-            self.top_up_gas().await?
-        } else {
-            TRANSFER_GAS
-        };
+        let data_fees = self.data_fees().await?;
         let network = self.chain.to_string();
         let asset_id = self.asset.to_string();
         let payers = self.settings.gas_payers.clone();
@@ -610,6 +630,7 @@ impl Engine {
         loop {
             while !self.enough(want) && self.pull().await? {}
             self.simulate(&recipient).await?;
+            let top_up_gas = self.top_up_gas().await?;
             let holders = self.holders();
             let mut input = Input {
                 network: &network,
@@ -625,6 +646,7 @@ impl Engine {
                 max_fee_per_gas: &quote.max_fee_per_gas,
                 expected_fee_per_gas: &quote.expected_fee_per_gas,
                 top_up_gas,
+                data_fees: &data_fees,
                 support: Support::default(),
                 fee_budget: budget.as_ref(),
                 max_fee_percent: self.settings.max_fee_percent,
@@ -710,7 +732,7 @@ impl Engine {
             );
             let step = &mut plan.steps[index];
             step.gas_limit = BigUint::from(gas);
-            step.maximum_fee = &step.gas_limit * &plan.max_fee_per_gas;
+            step.maximum_fee = &step.gas_limit * &plan.max_fee_per_gas + &step.data_fee;
             // The chain's simulation no longer covers this limit.
             step.simulated = false;
         }

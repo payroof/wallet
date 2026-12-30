@@ -139,7 +139,7 @@ struct WalletSend: View {
     .task(id: account?.paths.count) { await model.deriveAddresses(account?.paths ?? []) }
     .onChange(of: recipient) { _, value in
       model.touch()
-      // The field wraps to two lines for reading. An address never contains a break.
+      // The field wraps for reading. An address never contains a break.
       if value.contains(where: \.isNewline) {
         recipient = value.filter { !$0.isNewline }
         return
@@ -331,7 +331,8 @@ struct WalletSend: View {
         }
       }
       .font(.footnote).monospacedDigit()
-      .accessibilityElement(children: .combine)
+      // Max stays a button of its own: assistive technologies press an element's middle.
+      .accessibilityElement(children: .contain)
     }
   }
   private func balanceText(_ asset: WalletAsset) -> String {
@@ -428,7 +429,7 @@ struct WalletSend: View {
         Text("To").roofStencil(13, tracking: 1.6).foregroundStyle(WalletTheme.muted)
           .accessibilityHidden(true)
         TextField("Recipient address", text: $recipient, axis: .vertical)
-          .textFieldStyle(.plain).lineLimit(1...2)
+          .textFieldStyle(.plain).lineLimit(1...3)
           .font(.system(.body, design: .monospaced))
           .autocorrectionDisabled()
           .accessibilityLabel("Recipient address")

@@ -14,6 +14,9 @@
 //!    a top-up of the coin. The payer is the user's choice, or the account address holding
 //!    the most coin. A source no payer can afford is left out.
 //! 5. The plan's worst-case fees stay within the user's budget.
+//!
+//! A fee is the gas at the fee cap plus, on OP Stack networks, the data fee ([`DataFees`]).
+use crate::data_fee;
 use crate::send::dec;
 use crate::spending::Mode;
 use num_bigint::BigUint;
@@ -72,6 +75,19 @@ pub struct Holder {
 pub struct Support {
     pub authorization: bool,
     pub permit: bool,
+}
+
+/// What each kind of transaction pays besides its gas, for its data. Zero except on OP Stack
+/// networks.
+#[derive(Clone, Debug, Default)]
+pub struct DataFees {
+    /// A transfer of the coin.
+    pub coin: BigUint,
+    /// `transfer` of a token.
+    pub transfer: BigUint,
+    pub authorization: BigUint,
+    pub permit: BigUint,
+    pub transfer_from: BigUint,
 }
 
 /// How much the asset is worth in wei: `balance * num / den`. Built from two prices in the
@@ -143,6 +159,7 @@ pub struct Input<'a> {
     pub expected_fee_per_gas: &'a BigUint,
     /// Gas limit of a plain coin transfer (the top-up).
     pub top_up_gas: u32,
+    pub data_fees: &'a DataFees,
     pub support: Support,
     pub fee_budget: Option<&'a BigUint>,
     /// A source is dust when its fee exceeds this percentage of its worth.
@@ -215,6 +232,10 @@ pub struct Step {
     pub amount: BigUint,
     #[serde(with = "dec")]
     pub gas_limit: BigUint,
+    /// What is set aside for the transaction's data, besides its gas.
+    #[serde(with = "dec")]
+    pub data_fee: BigUint,
+    /// The gas at the fee cap, plus `data_fee`.
     #[serde(with = "dec")]
     pub maximum_fee: BigUint,
     /// Indexes of the steps that must be mined first.
@@ -260,6 +281,7 @@ impl Plan {
             .fold(BigUint::default(), |sum, s| sum + &s.maximum_fee);
         self.expected_fee = self.steps.iter().fold(BigUint::default(), |sum, s| {
             sum + &s.gas_limit * 100u32 / GAS_PAD_PERCENT * expected_fee_per_gas
+                + data_fee::expected(&s.data_fee)
         });
         let mut payers: Vec<Party> = Vec::new();
         for step in &self.steps {
@@ -356,8 +378,24 @@ fn minus(a: &BigUint, b: &BigUint) -> BigUint {
     if a > b { a - b } else { BigUint::default() }
 }
 
-fn fee_for(input: &Input<'_>, gas: u32) -> BigUint {
-    BigUint::from(gas) * input.max_fee_per_gas
+/// The worst-case fee of a transaction of that much gas and that data fee.
+fn fee_for(input: &Input<'_>, gas: u32, data_fee: &BigUint) -> BigUint {
+    BigUint::from(gas) * input.max_fee_per_gas + data_fee
+}
+
+/// The worst-case fee of a holder's own transfer of the asset.
+fn transfer_fee(input: &Input<'_>, holder: &Holder) -> BigUint {
+    let data_fee = if input.native_asset {
+        &input.data_fees.coin
+    } else {
+        &input.data_fees.transfer
+    };
+    fee_for(input, holder.gas, data_fee)
+}
+
+/// The worst-case fee of a top-up.
+fn top_up_fee(input: &Input<'_>) -> BigUint {
+    fee_for(input, input.top_up_gas, &input.data_fees.coin)
 }
 
 /// Whether a plan's shape depended on what the token supports, so that the caller must
@@ -365,13 +403,13 @@ fn fee_for(input: &Input<'_>, gas: u32) -> BigUint {
 pub fn uses_support(input: &Input<'_>) -> bool {
     !input.native_asset
         && input.holders.iter().any(|h| {
-            h.source.is_ok() && h.balance != BigUint::default() && h.native < fee_for(input, h.gas)
+            h.source.is_ok() && h.balance != BigUint::default() && h.native < transfer_fee(input, h)
         })
 }
 
 /// How a holder's leg pays for its gas. `None`: it cannot pay and help is off.
 fn method_for(input: &Input<'_>, holder: &Holder) -> Option<Method> {
-    if input.native_asset || holder.native >= fee_for(input, holder.gas) {
+    if input.native_asset || holder.native >= transfer_fee(input, holder) {
         Some(Method::SelfPay)
     } else if !input.gas_help {
         None
@@ -387,10 +425,13 @@ fn method_for(input: &Input<'_>, holder: &Holder) -> Option<Method> {
 /// The worst-case fee of everything a leg does.
 fn leg_fee(input: &Input<'_>, holder: &Holder, method: Method) -> BigUint {
     match method {
-        Method::SelfPay => fee_for(input, holder.gas),
-        Method::Authorization => fee_for(input, AUTHORIZATION_GAS),
-        Method::Permit => fee_for(input, PERMIT_GAS) + fee_for(input, TRANSFER_FROM_GAS),
-        Method::TopUp => fee_for(input, input.top_up_gas) + fee_for(input, holder.gas),
+        Method::SelfPay => transfer_fee(input, holder),
+        Method::Authorization => fee_for(input, AUTHORIZATION_GAS, &input.data_fees.authorization),
+        Method::Permit => {
+            fee_for(input, PERMIT_GAS, &input.data_fees.permit)
+                + fee_for(input, TRANSFER_FROM_GAS, &input.data_fees.transfer_from)
+        }
+        Method::TopUp => top_up_fee(input) + transfer_fee(input, holder),
     }
 }
 
@@ -399,9 +440,7 @@ fn payer_cost(input: &Input<'_>, holder: &Holder, method: Method) -> BigUint {
     match method {
         Method::SelfPay => BigUint::default(),
         Method::Authorization | Method::Permit => leg_fee(input, holder, method),
-        Method::TopUp => {
-            fee_for(input, input.top_up_gas) + minus(&fee_for(input, holder.gas), &holder.native)
-        }
+        Method::TopUp => top_up_fee(input) + minus(&transfer_fee(input, holder), &holder.native),
     }
 }
 
@@ -428,7 +467,7 @@ fn gas_payers<'a>(input: &Input<'a>, candidates: &[(&Holder, BigUint)]) -> Vec<P
             // A source keeps what its own transfer needs; one that cannot pay for itself
             // cannot pay for others either.
             let own = if candidates.iter().any(|(c, _)| c.path == h.path) {
-                fee_for(input, h.gas)
+                transfer_fee(input, h)
             } else {
                 BigUint::default()
             };
@@ -470,7 +509,7 @@ fn candidates<'a>(input: &Input<'a>, want: Want<'_>) -> (Vec<(&'a Holder, BigUin
             out(&mut skipped, Skip::IsRecipient);
         } else {
             let usable = if input.native_asset {
-                minus(&holder.balance, &fee_for(input, holder.gas))
+                minus(&holder.balance, &transfer_fee(input, holder))
             } else {
                 holder.balance.clone()
             };
@@ -605,19 +644,30 @@ fn build_steps(input: &Input<'_>, selection: &Selection<'_>) -> Vec<Step> {
                 amount: &BigUint,
                 gas: u32,
                 after: Vec<usize>,
-                simulated: bool| Step {
-        kind,
-        payer_path: payer.path.clone(),
-        payer: payer.address.clone(),
-        owner_path: owner.path.clone(),
-        owner: owner.address.clone(),
-        to: to.to_string(),
-        amount: amount.clone(),
-        gas_limit: BigUint::from(gas),
-        maximum_fee: fee_for(input, gas),
-        after,
-        simulated,
-        sweep: None,
+                simulated: bool| {
+        let data_fee = match kind {
+            Kind::Transfer if !input.native_asset => &input.data_fees.transfer,
+            Kind::Authorization => &input.data_fees.authorization,
+            Kind::Permit => &input.data_fees.permit,
+            Kind::TransferFrom => &input.data_fees.transfer_from,
+            // Sweeps are planned in `payments::sweep`.
+            Kind::Transfer | Kind::TopUp | Kind::Sweep => &input.data_fees.coin,
+        };
+        Step {
+            kind,
+            payer_path: payer.path.clone(),
+            payer: payer.address.clone(),
+            owner_path: owner.path.clone(),
+            owner: owner.address.clone(),
+            to: to.to_string(),
+            amount: amount.clone(),
+            gas_limit: BigUint::from(gas),
+            data_fee: data_fee.clone(),
+            maximum_fee: fee_for(input, gas, data_fee),
+            after,
+            simulated,
+            sweep: None,
+        }
     };
     for leg in &selection.legs {
         let holder = leg.holder;
@@ -663,7 +713,7 @@ fn build_steps(input: &Input<'_>, selection: &Selection<'_>) -> Vec<Step> {
                     sponsor,
                     sponsor,
                     &holder.address,
-                    &minus(&fee_for(input, holder.gas), &holder.native),
+                    &minus(&transfer_fee(input, holder), &holder.native),
                     input.top_up_gas,
                     vec![],
                     true,

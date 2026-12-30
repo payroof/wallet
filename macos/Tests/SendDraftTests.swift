@@ -35,6 +35,28 @@ final class SendDraftTests: XCTestCase {
     XCTAssertNil(valid.recipientError)
   }
 
+  func testTheTokensOwnContractIsNoRecipient() {
+    let contract = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+    let lost = draft(asset: token, amount: "1", recipient: contract)
+    XCTAssertFalse(lost.recipientValid)
+    XCTAssertFalse(lost.valid)
+    XCTAssertEqual(lost.recipientError, "This is the USDC contract. Tokens sent to it are lost.")
+    XCTAssertTrue(draft(recipient: contract).recipientValid, "Coin can be sent to a contract")
+  }
+
+  func testAFeeAboveWhatArrivesIsToldFromPricesOrTheCoinItself() {
+    var state = WalletSnapshot()
+    state.settings.assets = [coin, token]
+    XCTAssertTrue(state.feeOutweighs("5", amount: "5", asset: coin))
+    XCTAssertFalse(state.feeOutweighs("5", amount: "6", asset: coin))
+    XCTAssertFalse(state.feeOutweighs("5", amount: "1", asset: token), "No prices")
+    state.settings.prices[coin.id] = CachedPrice(usd: "3000", date: Date())
+    state.settings.prices[token.id] = CachedPrice(usd: "1", date: Date())
+    // 0.001 ETH is 3 USD.
+    XCTAssertTrue(state.feeOutweighs("1000000000000000", amount: "2900000", asset: token))
+    XCTAssertFalse(state.feeOutweighs("1000000000000000", amount: "3100000", asset: token))
+  }
+
   func testAmountChecks() {
     XCTAssertFalse(draft(amount: "").amountInvalid)
     XCTAssertTrue(draft(amount: "1.2.3").amountInvalid)
@@ -49,6 +71,28 @@ final class SendDraftTests: XCTestCase {
     XCTAssertFalse(draft(amount: "1", limit: limit).exceedsAvailable)
     let other = SendLimit(slot: 1, asset: coin.id, atomic: "1")
     XCTAssertFalse(draft(amount: "2", limit: other).exceedsAvailable, "Another account's limit")
+  }
+
+  func testTheLimitCountsMoreThanTheLastBalanceRead() {
+    var state = WalletSnapshot()
+    state.settings.assets = [coin]
+    state.settings.networks = [
+      WalletNetwork(
+        id: chain, name: "Ethereum", transactionMode: .eip1559,
+        endpoints: [RPCEndpoint(name: "A", url: "https://a.example")],
+        endpoint: "https://a.example", enabled: true, color: "ocean")
+    ]
+    let path = "m/44'/60'/0'/0/0"
+    state.settings.balances[LocalSettings.balanceKey(path: path, asset: coin.id)] = CachedBalance(
+      atomic: "5", date: Date())
+    let account = ProjectCard(slot: 0, label: "Main", paths: [path])
+    func draft(_ limit: SendLimit?) -> SendDraft {
+      SendDraft(
+        state: state, account: account, addresses: [:], sendLimit: limit, assetID: coin.id,
+        amount: "0.000000000000000008", recipient: "", recentPick: nil)
+    }
+    XCTAssertTrue(draft(nil).exceedsAvailable)
+    XCTAssertFalse(draft(SendLimit(slot: 0, asset: coin.id, atomic: "9")).exceedsAvailable)
   }
 
   func testHiddenTokensAreNotOfferedUnlessSelected() {

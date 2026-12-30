@@ -377,6 +377,17 @@ with `xcrun xcresulttool export attachments`). Run it on a simulator after
 `./build-apple.sh ios-simulator`: `xcodebuild -project ios/PayroofWallet.xcodeproj -scheme
 PayroofWallet -sdk iphonesimulator -destination 'platform=iOS Simulator,name=<device>' test`.
 
+`LiveSendUITests` moves real funds: it sends everything a wallet holds of a network's coin and
+waits for the receipt. It is skipped unless told what to use. Take a throwaway wallet with a few
+cents, on a device after `./build-apple.sh ios-device`:
+
+```sh
+TEST_RUNNER_LIVE_WORDS="$(cat words.txt)" TEST_RUNNER_LIVE_NETWORK=Base \
+TEST_RUNNER_LIVE_RECIPIENT=0x... xcodebuild -project ios/PayroofWallet.xcodeproj \
+  -scheme PayroofWallet -destination "id=<udid>" -allowProvisioningUpdates \
+  DEVELOPMENT_TEAM=<team> -only-testing:PayroofWalletUITests/LiveSendUITests test
+```
+
 macOS amount-conversion XCTest source lives in `macos/Tests`. The Xcode project includes a `PayroofWalletTests` target. Manually verify Keychain/biometrics, storage failures, background locking, camera behavior and transaction broadcasts on your target devices before distributing the application.
 
 ## Development checks

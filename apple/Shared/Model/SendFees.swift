@@ -1,32 +1,12 @@
 import Foundation
 
-/// Exact presentation arithmetic for a send plan: fees are atomic digit strings
-/// (wei), summed and multiplied without floating point. The core is the authority.
-/// These checks and texts only show what it reviewed.
-extension SendPlan {
-  /// The sum of the steps' maximum fees.
-  var stepFeeTotal: String? {
-    steps.reduce("0" as String?) { sum, step in
-      sum.flatMap { AtomicText.add($0, step.maximumFee) }
+extension SendRun {
+  /// What the recipient got so far: the plan's confirmed transfers. Nil when none is.
+  func arrived(_ plan: SendPlan) -> String? {
+    zip(plan.steps, steps).reduce(nil) { sum, item in
+      guard !item.0.kind.isInternal, item.1.state == .confirmed else { return sum }
+      return AtomicText.add(sum ?? "0", item.0.amount)
     }
-  }
-  /// Every step's fee is its gas limit times the quoted price, and they add up to the
-  /// plan's maximum fee.
-  var feesAreConsistent: Bool {
-    guard let total = stepFeeTotal, AtomicText.compare(total, maximumFee) == 0 else {
-      return false
-    }
-    return steps.allSatisfy { step in
-      AtomicText.multiply(step.gasLimit, maxFeePerGas).map {
-        AtomicText.compare($0, step.maximumFee) == 0
-      } ?? false
-    }
-  }
-  /// The step's fee in the network's coin with the formula behind it, e.g.
-  /// "21 000 gas × 32.1 gwei".
-  func formula(_ step: PlanStep) -> String {
-    ExactAmount.short(step.gasLimit, decimals: 0) + " gas × "
-      + ExactAmount.short(maxFeePerGas, decimals: 9, fraction: 3) + " gwei"
   }
 }
 

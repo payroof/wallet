@@ -236,7 +236,7 @@ fn coin_and_tokens_are_collected_again_and_again_without_payroof() {
         assert_eq!(progress["failed"], 0, "{progress}");
         match token {
             None => {
-                let tx = progress["steps"][0]["detail"].as_str().expect("hash");
+                let tx = progress["steps"][0]["hash"].as_str().expect("hash");
                 let receipt = shop.anvil.rpc("eth_getTransactionReceipt", json!([tx]));
                 let gas = hex_u128(&receipt["gasUsed"]) * hex_u128(&receipt["effectiveGasPrice"]);
                 assert_eq!(

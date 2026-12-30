@@ -27,8 +27,16 @@ struct SendDraft {
   var recipientCheck: Result<EVMAddress, EVMAddress.Problem> {
     EVMAddress.check(cleanRecipient)
   }
-  var recipientValid: Bool { (try? recipientCheck.get()) != nil }
+  var recipientValid: Bool { (try? recipientCheck.get()) != nil && !recipientIsToken }
+  /// The recipient is the contract of the token being sent: a common paste by mistake.
+  var recipientIsToken: Bool {
+    guard case .token(let contract)? = assetID?.kind else { return false }
+    return (try? recipientCheck.get())?.normalized == contract.normalized
+  }
   var recipientError: String? {
+    if recipientIsToken {
+      return "This is the \(asset?.symbol ?? "token") contract. Tokens sent to it are lost."
+    }
     guard !cleanRecipient.isEmpty, case .failure(let problem) = recipientCheck else { return nil }
     switch problem {
     case .incomplete: return nil
@@ -92,7 +100,9 @@ struct SendDraft {
   var isNative: Bool { asset?.isNative == true }
   var exceedsAvailable: Bool {
     guard let atomicAmount else { return false }
-    if let limit, AtomicText.compare(atomicAmount, limit.atomic) == 1 { return true }
+    // Newer than the last balance read, and it counts the payment addresses that one may
+    // not know.
+    if let limit { return AtomicText.compare(atomicAmount, limit.atomic) == 1 }
     guard let available else { return false }
     return AtomicText.compare(atomicAmount, available.atomic) == 1
   }

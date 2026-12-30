@@ -8,6 +8,12 @@
 //! bytes (same nonce, same hash) of those still unmined. A step the journal has not signed
 //! cannot have been sent. So no step is ever paid twice.
 //!
+//! One answer of a node settles nothing against a step. Public endpoints spread requests over
+//! nodes that are some blocks apart: one says the nonce is used, the next does not have the
+//! receipt yet, a third has not seen the top-up a transfer needs. A step fails only when the
+//! answers speak against it in [`PATIENCE`] rounds. Calling a paid transfer failed would make
+//! the user pay again.
+//!
 //! Every step is simulated by the chain right before it is signed, so a transfer that
 //! would fail (a frozen address, a paused token, a balance that moved) is never paid for.
 //! The index and the planning stage are never trusted for what is signed: the simulation
@@ -25,7 +31,7 @@ use anyhow::Context;
 use num_bigint::BigUint;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::time::{SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
@@ -39,8 +45,13 @@ const MAX_STEPS: usize = 4_000;
 const MAX_GAS: u32 = 3_000_000;
 /// The most addresses one sweep step may name.
 const MAX_SWEEP_ADDRESSES: usize = 64;
+/// Rounds in which the node must speak against a step before it fails. Hosts leave about two
+/// seconds between rounds, so this outlasts a node that is some blocks behind.
+const PATIENCE: u32 = 5;
+/// After this many rounds what is still not mined is sent again: nodes forget transactions.
+const REBROADCAST_ROUNDS: u32 = 15;
 /// The journal's format.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// Where the host keeps the state of a run, so that it can be resumed.
 pub trait Journal: Send + Sync {
@@ -61,6 +72,42 @@ pub struct Signed {
     pub raw: String,
 }
 
+/// A transaction the chain has.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mined {
+    pub hash: String,
+    /// The payer's nonce it used.
+    pub nonce: u64,
+}
+
+/// Why a step failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// The chain's simulation says its call would fail. Nothing was signed.
+    WouldFail,
+    /// The merchant would now receive less than was reviewed. Nothing was signed.
+    PaysLess,
+    /// The payer has too little coin for the fee. Nothing was signed.
+    NoCoin,
+    /// The node does not take the transaction.
+    Refused,
+    /// Another transaction used its nonce.
+    Replaced,
+    /// It was mined and failed.
+    Reverted,
+}
+
+/// A step that failed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Failure {
+    pub reason: Reason,
+    /// Its transaction, if one was signed.
+    pub hash: Option<String>,
+}
+
 /// Where a step stands.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", content = "detail", rename_all = "snake_case")]
@@ -69,12 +116,11 @@ pub enum State {
     Waiting,
     /// Signed and journaled; broadcast, not mined.
     Signed(Signed),
-    /// Mined successfully; the transaction hash.
-    Confirmed(String),
-    /// Mined and failed, or refused; why.
-    Failed(String),
+    /// Mined successfully.
+    Confirmed(Mined),
+    Failed(Failure),
     /// Not attempted because a step it depends on failed.
-    Skipped(String),
+    Skipped,
 }
 
 /// What is stored between runs.
@@ -95,10 +141,30 @@ struct Saved {
 pub struct StepProgress {
     /// `waiting`, `sent`, `confirmed`, `failed` or `skipped`.
     pub state: &'static str,
-    /// The transaction hash, or why it failed.
-    pub detail: Option<String>,
-    /// The payer's nonce the transaction uses, once it is signed.
+    /// The hash of its transaction, once one is signed.
+    pub hash: Option<String>,
+    /// The payer's nonce the transaction uses.
     pub nonce: Option<u64>,
+    /// Why it failed.
+    pub reason: Option<Reason>,
+}
+
+impl From<&State> for StepProgress {
+    fn from(state: &State) -> Self {
+        let (state, hash, nonce, reason) = match state {
+            State::Waiting => ("waiting", None, None, None),
+            State::Signed(s) => ("sent", Some(&s.hash), Some(s.nonce), None),
+            State::Confirmed(m) => ("confirmed", Some(&m.hash), Some(m.nonce), None),
+            State::Failed(f) => ("failed", f.hash.as_ref(), None, Some(f.reason)),
+            State::Skipped => ("skipped", None, None, None),
+        };
+        Self {
+            state,
+            hash: hash.cloned(),
+            nonce,
+            reason,
+        }
+    }
 }
 
 /// The standing of the run, for progress display.
@@ -166,7 +232,7 @@ fn check(plan: &Plan) -> anyhow::Result<()> {
                 .all(|a| abi::normalize_address(a).is_ok_and(|n| n == **a))
                 && step.after.iter().all(|d| *d < index)
                 && step.gas_limit <= BigUint::from(max_gas(step.kind))
-                && step.maximum_fee == &step.gas_limit * &plan.max_fee_per_gas,
+                && step.maximum_fee == &step.gas_limit * &plan.max_fee_per_gas + &step.data_fee,
             "invalid step"
         );
         anyhow::ensure!(
@@ -260,8 +326,17 @@ pub struct Run {
     states: Vec<State>,
     /// `None` until a signature call needs it (a resumed run probes the token then).
     capability: Option<Capability>,
-    /// The first round of a resumed run rebroadcasts what is signed and not mined.
+    /// The next round sends what is signed and not mined again: the run was resumed, or a
+    /// broadcast was cut off.
     rebroadcast: bool,
+    /// Signed steps whose transaction the node refused last time.
+    refused: BTreeSet<usize>,
+    /// In how many rounds the node spoke against a step.
+    doubts: HashMap<usize, u32>,
+    /// The next nonce of each payer, as far as mined transactions show it. A node that is
+    /// behind may answer with a lower one.
+    mined: HashMap<String, u64>,
+    rounds: u32,
 }
 
 impl Run {
@@ -287,6 +362,10 @@ impl Run {
             batch: usize::try_from(batch)?.max(1),
             capability,
             rebroadcast: false,
+            refused: BTreeSet::new(),
+            doubts: HashMap::new(),
+            mined: HashMap::new(),
+            rounds: 0,
         })
     }
 
@@ -300,7 +379,6 @@ impl Run {
         anyhow::ensure!(state_json.len() <= 16 << 20, "journal too large");
         let saved: Saved = serde_json::from_str(state_json)?;
         anyhow::ensure!(saved.version == VERSION, "unknown journal version");
-        check(&saved.plan)?;
         anyhow::ensure!(
             saved.states.len() == saved.plan.steps.len(),
             "invalid states"
@@ -314,24 +392,29 @@ impl Run {
                         && step
                             .after
                             .iter()
-                            .all(|d| { matches!(saved.states[*d], State::Confirmed(_)) }),
+                            .all(|d| { matches!(saved.states.get(*d), Some(State::Confirmed(_))) }),
                     "invalid signed step"
                 );
             }
         }
-        let chain: crate::ids::ChainId = saved.plan.network.parse()?;
-        Ok(Self {
-            states: saved.states,
-            plan: saved.plan,
-            endpoint: Zeroizing::new(endpoint.to_string()),
+        let mut run = Self::new(
+            saved.plan,
+            saved.priority,
+            None,
+            endpoint,
             development,
-            chain_id: BigUint::from(chain.number()),
-            priority: saved.priority,
-            created: saved.created,
-            batch: usize::try_from(batch)?.max(1),
-            capability: None,
-            rebroadcast: true,
-        })
+            batch,
+        )?;
+        run.created = saved.created;
+        run.rebroadcast = true;
+        for (index, state) in saved.states.iter().enumerate() {
+            if let State::Confirmed(mined) = state {
+                let payer = run.plan.steps[index].payer.clone();
+                run.note_mined(&payer, mined.nonce.saturating_add(1));
+            }
+        }
+        run.states = saved.states;
+        Ok(run)
     }
 
     /// The plan being run.
@@ -362,7 +445,7 @@ impl Run {
             waiting,
             sent,
             confirmed: count(|s| matches!(s, State::Confirmed(_))),
-            failed: count(|s| matches!(s, State::Failed(_) | State::Skipped(_))),
+            failed: count(|s| matches!(s, State::Failed(_) | State::Skipped)),
             finished: waiting == 0 && sent == 0,
             transfers_done: self
                 .plan
@@ -377,42 +460,13 @@ impl Run {
                 .iter()
                 .filter(|s| is_transfer(s.kind))
                 .count(),
-            steps: self
-                .states
-                .iter()
-                .map(|state| match state {
-                    State::Waiting => StepProgress {
-                        state: "waiting",
-                        detail: None,
-                        nonce: None,
-                    },
-                    State::Signed(s) => StepProgress {
-                        state: "sent",
-                        detail: Some(s.hash.clone()),
-                        nonce: Some(s.nonce),
-                    },
-                    State::Confirmed(hash) => StepProgress {
-                        state: "confirmed",
-                        detail: Some(hash.clone()),
-                        nonce: None,
-                    },
-                    State::Failed(why) => StepProgress {
-                        state: "failed",
-                        detail: Some(why.clone()),
-                        nonce: None,
-                    },
-                    State::Skipped(why) => StepProgress {
-                        state: "skipped",
-                        detail: Some(why.clone()),
-                        nonce: None,
-                    },
-                })
-                .collect(),
+            steps: self.states.iter().map(StepProgress::from).collect(),
         }
     }
 
     /// One round: follows what was sent, then signs up to a batch of the steps that are
-    /// ready, journals them, and broadcasts them. Call again until the run is finished.
+    /// ready, journals them, and broadcasts them. Call again until the run is finished,
+    /// about every two seconds: a node gets some rounds to catch up before a step fails.
     pub async fn advance(
         &mut self,
         keys: &KeyChain,
@@ -436,7 +490,7 @@ impl Run {
                 anyhow::bail!("the journal could not be written");
             }
             for index in signed {
-                self.broadcast(&http, index).await?;
+                self.send(&http, index).await?;
             }
         }
         // Best effort: the signed steps are already stored.
@@ -464,7 +518,7 @@ impl Run {
         let payers: Vec<String> = signed
             .iter()
             .map(|(i, _)| self.plan.steps[*i].payer.clone())
-            .collect::<std::collections::BTreeSet<_>>()
+            .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
         let counts: Vec<(&str, Value)> = payers
@@ -477,33 +531,91 @@ impl Run {
             .zip(rpc_many(http, &self.endpoint, &counts).await?)
             .filter_map(|(payer, count)| Some((payer, parse_quantity(count.as_ref()?).ok()?)))
             .collect();
+        for (payer, count) in &counted {
+            self.note_mined(payer, u64::try_from(count.clone())?);
+        }
         let calls: Vec<(&str, Value)> = signed
             .iter()
             .map(|(_, s)| ("eth_getTransactionReceipt", json!([s.hash])))
             .collect();
-        let rebroadcast = std::mem::take(&mut self.rebroadcast);
-        for ((index, signed), receipt) in signed
-            .into_iter()
-            .zip(rpc_many(http, &self.endpoint, &calls).await?)
-        {
+        let receipts = rpc_many(http, &self.endpoint, &calls).await?;
+        self.rounds += 1;
+        let again =
+            std::mem::take(&mut self.rebroadcast) || self.rounds.is_multiple_of(REBROADCAST_ROUNDS);
+        let mut unmined = Vec::new();
+        for ((index, signed), receipt) in signed.into_iter().zip(receipts) {
+            let payer = self.plan.steps[index].payer.clone();
             if let Some(receipt) = receipt {
-                self.states[index] = if receipt["status"] == "0x1" {
-                    State::Confirmed(signed.hash)
+                self.note_mined(&payer, signed.nonce + 1);
+                if receipt["status"] == "0x1" {
+                    let mined = Mined {
+                        hash: signed.hash,
+                        nonce: signed.nonce,
+                    };
+                    self.settle(index, State::Confirmed(mined));
                 } else {
-                    State::Failed("the transaction failed on chain".into())
-                };
+                    self.fail(index, Reason::Reverted, Some(signed.hash));
+                }
                 continue;
             }
             let used = counted
-                .get(self.plan.steps[index].payer.as_str())
+                .get(&payer)
                 .is_some_and(|count| *count > BigUint::from(signed.nonce));
             if used {
-                self.states[index] = State::Failed("another transaction took its place".into());
-            } else if rebroadcast {
-                self.broadcast(http, index).await?;
+                // Our own transaction may have used it, on a node that has the receipt.
+                if self.doubted(index)
+                    && self.look_up(http, &signed.hash).await?["blockNumber"].is_null()
+                {
+                    self.fail(index, Reason::Replaced, Some(signed.hash));
+                }
+            } else if again || self.refused.contains(&index) {
+                unmined.push(index);
             }
         }
+        for index in unmined {
+            self.send(http, index).await?;
+        }
         Ok(())
+    }
+
+    /// The payer's nonces below `next` are used.
+    fn note_mined(&mut self, payer: &str, next: u64) {
+        let known = self.mined.entry(payer.to_string()).or_default();
+        *known = (*known).max(next);
+    }
+
+    /// Counts a round that spoke against a step. `true` once it was enough of them.
+    fn doubted(&mut self, index: usize) -> bool {
+        let rounds = self.doubts.entry(index).or_default();
+        *rounds += 1;
+        *rounds >= PATIENCE
+    }
+
+    fn settle(&mut self, index: usize, state: State) {
+        self.doubts.remove(&index);
+        self.refused.remove(&index);
+        self.states[index] = state;
+    }
+
+    fn fail(&mut self, index: usize, reason: Reason, hash: Option<String>) {
+        self.settle(index, State::Failed(Failure { reason, hash }));
+    }
+
+    /// Fails a step that is not signed yet, once the node spoke against it often enough.
+    /// Until then it waits for the next round.
+    fn doubt_waiting(&mut self, index: usize, reason: Reason) {
+        if self.doubted(index) {
+            self.fail(index, reason, None);
+        }
+    }
+
+    /// The node's record of a transaction, mined or not; null when it has none.
+    async fn look_up(&self, http: &reqwest::Client, hash: &str) -> anyhow::Result<Value> {
+        let method = "eth_getTransactionByHash";
+        match rpc(http, &self.endpoint, method, json!([hash])).await {
+            Err(error) if error.is::<Rejected>() => Ok(Value::Null),
+            answer => answer,
+        }
     }
 
     /// The next waiting steps whose dependencies are mined; steps whose dependency failed
@@ -517,9 +629,9 @@ impl Run {
             let dependencies = &self.plan.steps[index].after;
             if dependencies
                 .iter()
-                .any(|d| matches!(self.states[*d], State::Failed(_) | State::Skipped(_)))
+                .any(|d| matches!(self.states[*d], State::Failed(_) | State::Skipped))
             {
-                self.states[index] = State::Skipped("a step it needed failed".into());
+                self.states[index] = State::Skipped;
             } else if ready.len() < self.batch
                 && dependencies
                     .iter()
@@ -584,11 +696,10 @@ impl Run {
         let held = rpc_many(http, &self.endpoint, &balances).await?;
         let counted = rpc_many(http, &self.endpoint, &counts).await?;
         let mut committed = self.in_flight();
-        let mut last: BTreeMap<String, u64> = BTreeMap::new();
+        let mut taken: BTreeSet<(String, u64)> = BTreeSet::new();
         for (step, state) in self.plan.steps.iter().zip(&self.states) {
             if let State::Signed(signed) = state {
-                let entry = last.entry(step.payer.clone()).or_default();
-                *entry = (*entry).max(signed.nonce);
+                taken.insert((step.payer.clone(), signed.nonce));
             }
         }
         let mut signed_now = Vec::new();
@@ -602,18 +713,16 @@ impl Run {
                 .and_then(|g| parse_quantity(g).ok())
                 .is_some_and(|gas| gas <= step.gas_limit);
             if !fits {
-                self.states[index] =
-                    State::Failed("the chain's simulation says it would fail".into());
+                self.doubt_waiting(index, Reason::WouldFail);
                 continue;
             }
             if step.kind == Kind::Sweep && !self.still_pays(http, call, &step).await? {
-                self.states[index] =
-                    State::Failed("the merchant would now receive less than you reviewed".into());
+                self.doubt_waiting(index, Reason::PaysLess);
                 continue;
             }
             let balance = held[slot].as_ref().map(parse_quantity).transpose()?;
             if balance.is_none_or(|b| b < &*spent + &need) {
-                self.states[index] = State::Failed("not enough coin for the fee".into());
+                self.doubt_waiting(index, Reason::NoCoin);
                 continue;
             }
             let pending = counted[slot]
@@ -621,10 +730,13 @@ impl Run {
                 .map(parse_quantity)
                 .transpose()?
                 .context("nonce unavailable")?;
-            let pending = u64::try_from(pending)?;
-            let nonce = last
-                .get(&step.payer)
-                .map_or(pending, |l| pending.max(l + 1));
+            // The first free nonce: one a refused transaction gave back is used again, or
+            // what was signed after it would wait forever.
+            let mined = self.mined.get(&step.payer).copied().unwrap_or_default();
+            let mut nonce = u64::try_from(pending)?.max(mined);
+            while taken.contains(&(step.payer.clone(), nonce)) {
+                nonce += 1;
+            }
             let payer = signer(keys, &step.payer_path, &step.payer)?;
             let raw = sign_transaction(
                 &payer,
@@ -641,12 +753,15 @@ impl Run {
                 },
             )?;
             *spent += &need;
-            last.insert(step.payer.clone(), nonce);
-            self.states[index] = State::Signed(Signed {
-                hash: transaction_hash(&raw),
-                nonce,
-                raw: hex_data(&raw),
-            });
+            taken.insert((step.payer.clone(), nonce));
+            self.settle(
+                index,
+                State::Signed(Signed {
+                    hash: transaction_hash(&raw),
+                    nonce,
+                    raw: hex_data(&raw),
+                }),
+            );
             signed_now.push(index);
         }
         Ok(signed_now)
@@ -674,8 +789,17 @@ impl Run {
         }
     }
 
+    /// Broadcasts a signed step. When the way to the node breaks, the next round sends
+    /// everything unmined again: what follows in this round was not sent either.
+    async fn send(&mut self, http: &reqwest::Client, index: usize) -> anyhow::Result<()> {
+        let sent = self.broadcast(http, index).await;
+        self.rebroadcast |= sent.is_err();
+        sent
+    }
+
     /// Sends a signed step's transaction. A node that refuses it, and does not know it
-    /// either, fails the step. One that already knows it is not an error.
+    /// either, is asked again in the next rounds before the step fails. One that already
+    /// knows it is not an error.
     async fn broadcast(&mut self, http: &reqwest::Client, index: usize) -> anyhow::Result<()> {
         let State::Signed(signed) = &self.states[index] else {
             return Ok(());
@@ -683,23 +807,21 @@ impl Run {
         let raw = hex::decode(signed.raw.trim_start_matches("0x"))?;
         let hash = signed.hash.clone();
         match send_raw(http, &self.endpoint, &raw).await {
-            Ok(_) => Ok(()),
+            Ok(_) => {}
             Err(error) if error.is::<Rejected>() => {
-                let known = rpc(
-                    http,
-                    &self.endpoint,
-                    "eth_getTransactionByHash",
-                    json!([hash]),
-                )
-                .await
-                .is_ok_and(|v| !v.is_null());
-                if !known {
-                    self.states[index] = State::Failed("the node refused the transaction".into());
+                if self.look_up(http, &hash).await?.is_null() {
+                    self.refused.insert(index);
+                    if self.doubted(index) {
+                        self.fail(index, Reason::Refused, Some(hash));
+                    }
+                    return Ok(());
                 }
-                Ok(())
             }
-            Err(error) => Err(error),
+            Err(error) => return Err(error),
         }
+        self.refused.remove(&index);
+        self.doubts.remove(&index);
+        Ok(())
     }
 
     /// The token's capabilities, probed once for a resumed run.

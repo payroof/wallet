@@ -42,8 +42,10 @@ changed.
 | Own gas | A source holding enough coin for its own transfer pays its own fee. |
 | No gas | A source holding a token but no coin is paid for by a **gas payer**: with a signed permission when the token supports one (EIP-3009, then EIP-2612), else with a top-up of the exact coin its transfer needs. The payer is chosen by the planner (the account address holding the most coin) or named under Advanced; several may share the load. No payer can afford it: that source is left out, or, when nothing can be sent, a plain "no address holds enough coin to pay the network fee". |
 | Dust | A source whose transfer fee is more than `max_fee_percent` (25) of what it holds is left out, using the coin's and the asset's prices for tokens. A figure under Advanced sets a smallest balance too. |
+| Data fee | OP Stack networks (Base, Optimism) charge for a transaction's data on top of its gas. The network's `GasPriceOracle` states the most it can be; twice that is set aside in Max, in top-ups and in every maximum fee, and only what is used is charged. An operator fee, which none of the preset networks charges, is not counted. |
 | Fees | `max_fee_per_gas` refuses to plan above a fee cap per gas; `max_total_fee` bounds the worst-case fees of one plan. |
 | Screening | Sources flagged or blocked are held back by default (below). |
+| Recipient | A token is never sent to its own contract. |
 | Simulation | Every step is simulated by the chain before it is signed: a transfer that would revert (a frozen address, a paused token, a balance that moved) is not signed and costs nothing. |
 
 The planner (`send::plan`) is pure: balances, one fee quote and what the token supports go
@@ -66,7 +68,7 @@ Either way memory is bounded by `max_sources`.
 
 ## Collecting from deposit contracts
 
-Wallet 0.8 supports the contracts of Payroof 0.9 and 0.10 only. Its CREATE2 factory is
+The Wallet supports the contracts of Payroof 0.9 and later only. Its CREATE2 factory is
 `0x8761e36e97d902EdAd5c0766558109B66aAA63E8`. Check the
 [network deployment records](https://payroof.github.io/payroof/contracts) and
 [review status](https://payroof.github.io/payroof/contract-review) before use.
@@ -99,6 +101,17 @@ step the journal has not signed cannot have been sent. So no step is paid twice.
 than six hours is not continued with new signatures. The journal is read as strictly as a
 fresh plan, and the resumed review shows the recipient and amounts again: the user confirms
 before anything more is signed.
+
+## When nodes disagree
+
+A public endpoint is many nodes, some of them a few blocks behind. One may say that a nonce is
+used while the next has no receipt yet, or not know the top-up a transfer needs. So no single
+answer fails a step: it fails when the answers speak against it in five rounds, about two seconds
+apart. Until then it is tried again, and a signed transaction always with the same bytes. What is
+still not mined is sent again every fifteen rounds, and at once after a lost connection.
+
+Each failed step has a reason: `would_fail`, `pays_less` and `no_coin` (nothing was signed),
+`refused` (no node took it), `replaced` (another transaction used its nonce) or `reverted`.
 
 ## Screening
 

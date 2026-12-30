@@ -46,15 +46,16 @@ final class SendSourcesTests: XCTestCase {
     let json = """
       {"total":4,"waiting":1,"sent":1,"confirmed":1,"failed":1,"finished":false,
        "transfers_done":1,"transfers":2,
-       "steps":[{"state":"confirmed","detail":"0xaa","nonce":null},
-                {"state":"sent","detail":"0xbb","nonce":7},
-                {"state":"failed","detail":"the node refused the transaction","nonce":null},
-                {"state":"waiting","detail":null,"nonce":null}]}
+       "steps":[{"state":"confirmed","hash":"0xaa","nonce":6,"reason":null},
+                {"state":"sent","hash":"0xbb","nonce":7,"reason":null},
+                {"state":"failed","hash":"0xcc","nonce":null,"reason":"refused"},
+                {"state":"waiting","hash":null,"nonce":null,"reason":null}]}
       """
     let run = try SendCoding.decode(SendRun.self, json)
     XCTAssertEqual(run.transfersDone, 1)
-    XCTAssertEqual(run.steps.map(\.hash), ["0xaa", "0xbb", nil, nil])
+    XCTAssertEqual(run.steps.map(\.hash), ["0xaa", "0xbb", "0xcc", nil])
     XCTAssertEqual(run.steps[1].nonce, 7)
+    XCTAssertEqual(run.steps.map(\.reason), [nil, nil, .refused, nil])
     XCTAssertFalse(run.finished)
   }
 

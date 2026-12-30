@@ -226,9 +226,10 @@ extension WalletWorker {
     let slot = planSlot
     for (index, state) in run.steps.enumerated() where plan.steps.indices.contains(index) {
       guard let hash = state.hash else { continue }
+      let status = state.state.transferStatus
       let step = plan.steps[index]
       if let at = snapshot.settings.transfers.firstIndex(where: { $0.id == hash }) {
-        if state.state == "confirmed" { snapshot.settings.transfers[at].status = "confirmed" }
+        snapshot.settings.transfers[at].status = status
         continue
       }
       let moved = step.kind == .topUp ? (snapshot.nativeAsset(plan.network) ?? asset) : asset
@@ -237,7 +238,7 @@ extension WalletWorker {
           id: hash, endpoint: endpoint, chain: plan.network, asset: moved.id,
           // A collection's transaction goes to the factory; the money to the account.
           recipient: step.kind == .sweep ? plan.recipient : step.to, amount: step.amount,
-          status: state.state == "confirmed" ? "confirmed" : "pending", date: Date(),
+          status: status, date: Date(),
           source: step.owner, slot: slot, assetSnapshot: moved, kind: step.kind),
         at: 0)
     }

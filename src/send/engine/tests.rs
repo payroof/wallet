@@ -532,6 +532,12 @@ async fn the_request_is_checked_before_the_chain_is_read() {
             prefer: None,
         },
         Request {
+            to: crate::send::testing::TOKEN.into(),
+            amount: Some("1".into()),
+            all: false,
+            prefer: None,
+        },
+        Request {
             to: RECIPIENT.into(),
             amount: None,
             all: false,
@@ -553,6 +559,61 @@ async fn the_request_is_checked_before_the_chain_is_read() {
     // A node on another chain is refused after the identity check.
     s.node.chain().chain_id = 1;
     assert!(engine.plan(&amount("1")).await.is_err());
+}
+
+#[tokio::test]
+async fn a_top_up_carries_the_gas_the_network_asks_for() {
+    let s = setup(1, |_| 1_000);
+    s.node.chain().coin_gas = 22_000;
+    let candidates = vec![candidate(0, &[])];
+    let mut engine = engine(
+        &s,
+        &token_asset(),
+        candidates,
+        true,
+        small_pages(),
+        AddressList::default(),
+    )
+    .await;
+    let plan = plan_of(engine.plan(&everything()).await.unwrap());
+    assert_eq!(plan.steps[0].kind, Kind::TopUp);
+    assert_eq!(plan.steps[0].gas_limit, BigUint::from(27_500u32));
+    assert_eq!(execute(&engine).await.failed, 0);
+}
+
+#[tokio::test]
+async fn on_an_op_stack_network_the_data_fee_is_kept_for_the_coin_and_for_top_ups() {
+    let data_fee = 5_000_000_000_000;
+    let s = setup(2, |_| 1_000);
+    s.node.chain().data_fee = Some(data_fee);
+    let candidates = || (0..2).map(|i| candidate(i, &[])).collect::<Vec<_>>();
+    let list = AddressList::default;
+    let mut tokens = engine(
+        &s,
+        &token_asset(),
+        candidates(),
+        true,
+        small_pages(),
+        list(),
+    )
+    .await;
+    let plan = plan_of(tokens.plan(&everything()).await.unwrap());
+    assert_eq!(plan.steps.len(), 4);
+    assert!(
+        plan.steps
+            .iter()
+            .all(|step| step.data_fee == BigUint::from(2 * data_fee))
+    );
+    let progress = execute(&tokens).await;
+    assert_eq!((progress.confirmed, progress.failed), (4, 0));
+    assert_eq!(s.node.chain().token[RECIPIENT], 2_000);
+
+    let coin = format!("{CHAIN}/slip44:60");
+    let mut coins = engine(&s, &coin, candidates(), true, small_pages(), list()).await;
+    plan_of(coins.plan(&everything()).await.unwrap());
+    let progress = execute(&coins).await;
+    assert_eq!(progress.failed, 0);
+    assert!(s.node.chain().native[RECIPIENT] > 9 * ETHER);
 }
 
 #[test]

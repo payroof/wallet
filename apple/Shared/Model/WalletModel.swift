@@ -500,10 +500,12 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
         progress = nil
         resuming = false
         pendingSend = nil
-        if !collecting {
+        if !collecting, let arrived = last.arrived(plan) {
           submission = TransferSubmission(
-            slot: slot, chain: plan.network, asset: plan.asset, amount: plan.amount,
-            recipient: plan.recipient, transactions: last.steps.compactMap(\.hash), date: Date())
+            slot: slot, chain: plan.network, asset: plan.asset, amount: arrived,
+            recipient: plan.recipient,
+            transactions: last.steps.filter { $0.state == .confirmed }.compactMap(\.hash),
+            date: Date())
         }
         if collecting {
           feedback =
@@ -524,7 +526,9 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
         } else {
           feedback = WalletFeedback(
             message:
-              "\(last.transfersDone) of \(last.transfers) transfers went out. The others weren't sent and nothing was lost: send again to retry them.",
+              last.transfersDone == 0
+              ? "Nothing was sent and nothing was lost: \((last.steps.compactMap(\.reason).first ?? .refused).text). Send again to retry."
+              : "\(last.transfersDone) of \(last.transfers) transfers went out. The others weren't sent and nothing was lost: send again to retry them.",
             kind: .warning)
         }
         followSent(slot: slot, chain: plan.network)

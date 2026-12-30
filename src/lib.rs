@@ -32,6 +32,7 @@ pub mod assets;
 pub mod balance;
 pub(crate) mod capability;
 pub mod create2;
+pub(crate) mod data_fee;
 pub mod defaults;
 pub mod derivation;
 pub(crate) mod eip712;

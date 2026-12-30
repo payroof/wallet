@@ -65,6 +65,7 @@ fn plan_for(count: usize, support: Support) -> Plan {
         max_fee_per_gas: &fee,
         expected_fee_per_gas: &expected,
         top_up_gas: 26_250,
+        data_fees: &plan::DataFees::default(),
         support,
         fee_budget: None,
         max_fee_percent: 25,
@@ -228,10 +229,75 @@ async fn a_nonce_taken_by_another_transaction_fails_the_step_and_what_waited_for
     // Someone else used the payer's nonce 0 (no receipt for ours).
     node.chain().latest.insert(own(0).1, 1);
     let mut resumed = Run::resume(&journal.last(), &node.url(), true, 25).unwrap();
-    let progress = resumed.advance(&keys(), &journal).await.unwrap();
-    assert!(progress.finished);
+    let progress = finish(&mut resumed, &journal).await;
     assert_eq!((progress.failed, progress.confirmed), (2, 0));
+    let lost = hash_of(&node.chain().sent[0]);
+    assert_eq!(progress.steps[0].hash.as_ref(), Some(&lost));
     assert_eq!(node.chain().sent.len(), 1, "the transfer was never sent");
+}
+
+#[tokio::test]
+async fn a_node_that_is_behind_fails_no_step() {
+    // Each in turn: the nonce is used but the receipt is not there yet, and the balance, the
+    // simulation and the nonce are from before the top-up.
+    for method in [
+        "eth_getTransactionReceipt",
+        "eth_getBalance",
+        "eth_estimateGas",
+        "eth_getTransactionCount",
+    ] {
+        let node = node_for(2);
+        let journal = Memory::default();
+        let mut run = run_for(plan_for(2, Support::default()), &node, 25);
+        run.advance(&keys(), &journal).await.unwrap();
+        node.chain().behind.insert(method, 4);
+        let progress = finish(&mut run, &journal).await;
+        assert_eq!((progress.confirmed, progress.failed), (4, 0), "{method}");
+        assert_eq!(node.chain().sent.len(), 4, "{method}");
+        assert_eq!(node.chain().token[RECIPIENT], 2_000, "{method}");
+    }
+}
+
+#[tokio::test]
+async fn a_broadcast_cut_off_is_made_up_for_in_the_next_round() {
+    let node = node_for(3);
+    node.chain().cut = 1;
+    let journal = Memory::default();
+    let mut run = run_for(plan_for(3, Support::default()), &node, 25);
+    assert!(run.advance(&keys(), &journal).await.is_err());
+    assert_eq!(node.chain().sent.len(), 0);
+    let progress = finish(&mut run, &journal).await;
+    assert_eq!((progress.confirmed, progress.failed), (6, 0));
+    assert_eq!(node.chain().sent.len(), 6, "nothing was signed twice");
+}
+
+#[tokio::test]
+async fn a_transaction_the_node_forgot_is_sent_again_unchanged() {
+    let node = node_for(1);
+    node.chain().auto_mine = false;
+    let journal = Memory::default();
+    let mut run = run_for(plan_for(1, Support::default()), &node, 25);
+    run.advance(&keys(), &journal).await.unwrap();
+    let forgotten = std::mem::take(&mut node.chain().sent);
+    for _ in 0..REBROADCAST_ROUNDS {
+        run.advance(&keys(), &journal).await.unwrap();
+    }
+    assert_eq!(node.chain().sent, forgotten);
+}
+
+#[tokio::test]
+async fn a_nonce_given_back_is_used_before_later_ones() {
+    let node = node_for(2);
+    node.chain().auto_mine = false;
+    // One payer tops up two addresses: the first transaction is lost, the second is queued.
+    let journal = Memory::default();
+    let mut run = run_for(plan_for(2, Support::default()), &node, 25);
+    run.advance(&keys(), &journal).await.unwrap();
+    node.chain().sent.remove(0);
+    run.states[0] = State::Waiting;
+    run.advance(&keys(), &journal).await.unwrap();
+    let nonces: Vec<u64> = node.chain().sent.iter().map(|r| decode(r).nonce).collect();
+    assert_eq!(nonces, [1, 0]);
 }
 
 #[tokio::test]
@@ -317,7 +383,7 @@ fn a_journal_that_does_not_add_up_is_refused() {
     ));
     // Unknown fields and versions.
     assert!(tamper(&|v| v["extra"] = json!(1)));
-    assert!(tamper(&|v| v["version"] = json!(2)));
+    assert!(tamper(&|v| v["version"] = json!(VERSION + 1)));
 }
 
 #[test]
@@ -356,6 +422,7 @@ fn signed_plan(support: Support) -> Plan {
         max_fee_per_gas: &fee,
         expected_fee_per_gas: &expected,
         top_up_gas: 26_250,
+        data_fees: &plan::DataFees::default(),
         support,
         fee_budget: None,
         max_fee_percent: 25,

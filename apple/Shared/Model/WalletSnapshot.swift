@@ -122,6 +122,17 @@ struct WalletSnapshot: Sendable {
     else { return nil }
     return WalletPortfolio.currency(value)
   }
+  /// Whether a fee in the network's coin is at least as much as an amount is worth. False
+  /// when that can't be told: another asset without both prices.
+  func feeOutweighs(_ fee: String, amount: String, asset: WalletAsset) -> Bool {
+    if asset.isNative { return AtomicText.compare(fee, amount) != -1 }
+    guard let native = nativeAsset(asset.chain), let coin = settings.prices[native.id],
+      let price = settings.prices[asset.id],
+      let cost = ExactAmount.usd(fee, decimals: native.decimals, price: coin.usd),
+      let worth = ExactAmount.usd(amount, decimals: asset.decimals, price: price.usd)
+    else { return false }
+    return cost >= worth
+  }
   func feeAmount(_ atomic: String, chain: ChainID) -> String {
     guard let asset = nativeAsset(chain) else { return atomic + " atomic units" }
     // Fees shown are limits or costs: never understated.

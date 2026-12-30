@@ -3,6 +3,45 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog, and the project follows Semantic Versioning.
 
+## [0.9.0] - 2026-12-30
+
+For Payroof 0.10 and later. The vault, accounts and settings of 0.8 are kept.
+
+### Breaking
+
+- The journal of a run has version 2. A send interrupted in an older version cannot be
+  continued: check Activity, then send the rest again.
+- A step of a running send answers with `hash`, `nonce` and a typed `reason` in place of
+  `detail`. Library: `run::State`, `run::Failure`, `run::Reason`, `plan::DataFees`.
+
+### Fixed
+
+- **Max of the coin on Base and other OP Stack networks.** These networks charge a data fee on
+  top of the gas, and a node refuses a transaction whose sender cannot cover it. The plan now
+  sets it aside, also in top-ups and in the gas of a collection.
+- **A transfer that went out is not called failed.** Public endpoints spread requests over nodes
+  that are some blocks apart. One answer of a node that is behind (a nonce already used, no
+  receipt yet, a top-up not seen) failed the step, and sending again would have paid twice. A step
+  now fails only when the answers speak against it in several rounds.
+- A connection lost while a round is sent out no longer leaves signed transfers unsent until the
+  app restarts. Transactions a node forgot are sent again as well.
+- The nonce of a refused transaction is used again, so later ones do not wait forever.
+- Top-ups on Arbitrum have the gas the network asks for, also in the first plan of a session.
+- Max can be reviewed when the money is on payment addresses the last balance read did not cover.
+- iOS: the first tap on a button while the keyboard is open works. It only closed the keyboard.
+- iOS: the recipient field shows the whole address. **Max** is a button of its own for Voice
+  Control and Switch Control.
+- A send of which nothing went out is no longer shown as waiting for confirmation, and one that
+  went out in part shows the amount that arrived.
+
+### Added
+
+- Sending a token to its own contract is refused: such tokens are lost.
+- A collection says what its network fee is expected to be, and warns when that is more than
+  what arrives.
+- Details name the reason a step failed.
+- `LiveSendUITests`: a send through the iPhone app on a real network, when asked for.
+
 ## [0.8.0] - 2026-12-27
 
 For Payroof 0.10.0 and Stor 0.6.0. There is no compatibility with older servers.

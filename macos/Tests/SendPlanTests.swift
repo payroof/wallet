@@ -2,8 +2,8 @@ import XCTest
 
 @testable import PayroofWallet
 
-/// The core's plan JSON (snake_case, atomic strings) and the exact fee arithmetic the
-/// review shows: no floating point anywhere.
+/// The core's plan JSON (snake_case, atomic strings) and exact arithmetic: no floating
+/// point anywhere.
 final class SendPlanTests: XCTestCase {
   /// Two sources: one signs an authorization the gas payer submits, the other is topped
   /// up by the gas payer and then sends itself. 30 gwei.
@@ -48,6 +48,18 @@ final class SendPlanTests: XCTestCase {
     XCTAssertTrue(more)
   }
 
+  func testOnlyConfirmedTransfersCountAsArrived() throws {
+    let plan = try plan()
+    func run(_ states: [SendStepState.Stage]) -> SendRun {
+      var run = SendRun.starting(plan)
+      run.steps = states.map { SendStepState(state: $0) }
+      return run
+    }
+    XCTAssertEqual(run([.confirmed, .confirmed, .confirmed]).arrived(plan), "100000000")
+    XCTAssertEqual(run([.failed, .confirmed, .confirmed]).arrived(plan), "40000000")
+    XCTAssertNil(run([.failed, .confirmed, .failed]).arrived(plan), "A top-up is no payment")
+  }
+
   func testProblemsDecode() throws {
     func problem(_ text: String) throws -> SendProblem {
       guard
@@ -72,19 +84,6 @@ final class SendPlanTests: XCTestCase {
     XCTAssertThrowsError(try problem(#"{"problem":{"code":"other"}}"#))
     XCTAssertThrowsError(
       try JSONDecoder().decode(SendPlanResponse.self, from: Data("{}".utf8)))
-  }
-
-  func testFeeBreakdownIsExact() throws {
-    var plan = try plan()
-    XCTAssertEqual(plan.stepFeeTotal, "7080000000000000")
-    XCTAssertTrue(plan.feesAreConsistent)
-    XCTAssertEqual(plan.formula(plan.steps[1]), "21\u{202F}000 gas × 30 gwei")
-    // One wei off anywhere breaks the check.
-    plan.steps[0].maximumFee = "4500000000000001"
-    XCTAssertFalse(plan.feesAreConsistent)
-    plan = try self.plan()
-    plan.maximumFee = "7080000000000001"
-    XCTAssertFalse(plan.feesAreConsistent)
   }
 
   func testMultiplyIsExact() {

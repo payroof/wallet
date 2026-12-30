@@ -4,6 +4,7 @@
 use super::{Project, Range, parse_word};
 use crate::abi::{self, ZERO_ADDRESS, hex_data, hex_quantity};
 use crate::create2::{self, Status};
+use crate::data_fee;
 use crate::ids::{AssetId, ChainId};
 use crate::rpc::{Rejected, check_chain, parse_quantity, rpc, rpc_many, rpc_reads};
 use crate::screening::{AddressList, Code, Config, Level, Reason, Screener, Subject, Verdict};
@@ -505,7 +506,13 @@ fn split(queue: &mut Vec<Vec<u32>>, failed: &mut Vec<u32>, mut indexes: Vec<u32>
     }
 }
 
-fn step(project: &Project, asset: &str, quote: &FeeQuote, batch: &Batch) -> anyhow::Result<Step> {
+fn step(
+    project: &Project,
+    asset: &str,
+    quote: &FeeQuote,
+    batch: &Batch,
+    data_fee: BigUint,
+) -> anyhow::Result<Step> {
     let path = crate::derivation::merchant_path(project.slot)?;
     let gas = BigUint::from(batch.gas);
     Ok(Step {
@@ -516,7 +523,8 @@ fn step(project: &Project, asset: &str, quote: &FeeQuote, batch: &Batch) -> anyh
         owner: project.merchant.clone(),
         to: create2::DEPLOYED_FACTORY.into(),
         amount: batch.received.clone(),
-        maximum_fee: &gas * &quote.max_fee_per_gas,
+        maximum_fee: &gas * &quote.max_fee_per_gas + &data_fee,
+        data_fee,
         gas_limit: gas,
         after: Vec::new(),
         simulated: true,
@@ -649,9 +657,15 @@ pub async fn preview(
         };
         return Ok(Outcome::Problem(problem, excluded));
     }
+    let sizes = batches
+        .iter()
+        .map(|batch| Ok(simulator.data(&batch.range, &batch.indexes)?.len() / 2))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let data_fees = data_fee::quote(&http, context.endpoint, &sizes).await?;
     let steps = batches
         .iter()
-        .map(|batch| step(project, &request.asset, &quote, batch))
+        .zip(data_fees)
+        .map(|(batch, data_fee)| step(project, &request.asset, &quote, batch, data_fee))
         .collect::<anyhow::Result<Vec<_>>>()?;
     let mut plan = Plan {
         network: request.chain.clone(),

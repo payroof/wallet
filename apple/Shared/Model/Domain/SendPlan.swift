@@ -165,15 +165,43 @@ enum SendPlanResponse: Decodable, Sendable {
   }
 }
 
-/// Where one step of a running send stands (the core's `state`).
+/// Why a step of a running send failed (the core's `reason`).
+enum SendFailure: String, Decodable, Sendable {
+  case wouldFail = "would_fail"
+  case paysLess = "pays_less"
+  case noCoin = "no_coin"
+  case refused, replaced, reverted
+  var text: String {
+    switch self {
+    case .wouldFail: "the network says it would fail"
+    case .paysLess: "less would arrive than you reviewed"
+    case .noCoin: "not enough coin for the network fee"
+    case .refused: "the network didn't take it"
+    case .replaced: "another transaction took its place"
+    case .reverted: "it failed on the network"
+    }
+  }
+}
+
+/// Where one step of a running send stands.
 struct SendStepState: Decodable, Equatable, Sendable {
-  /// `waiting`, `sent`, `confirmed`, `failed` or `skipped`.
-  var state: String
-  /// The transaction hash, or why it failed.
-  var detail: String?
-  /// The payer's nonce the transaction uses, once it is signed.
+  enum Stage: String, Decodable, Sendable {
+    case waiting, sent, confirmed, failed, skipped
+    /// How Activity lists the step's transaction.
+    var transferStatus: String {
+      switch self {
+      case .confirmed: "confirmed"
+      case .failed: "failed"
+      case .waiting, .sent, .skipped: "pending"
+      }
+    }
+  }
+  var state: Stage
+  /// Its transaction, once one is signed.
+  var hash: String?
+  /// The payer's nonce the transaction uses.
   var nonce: UInt64?
-  var hash: String? { state == "sent" || state == "confirmed" ? detail : nil }
+  var reason: SendFailure?
 }
 
 /// The standing of a running send.

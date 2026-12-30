@@ -128,7 +128,9 @@ let mut engine = Engine::open(Open {
 let planned = engine.plan(&Request { to: recipient, amount: None, all: true, prefer: None }).await?;
 if let Planned::Plan { plan, .. } = planned {            // review it, then:
     let mut run = engine.start()?;
-    while !run.advance(&keys, &journal).await?.finished {}   // rounds; `journal` makes it resumable
+    while !run.advance(&keys, &journal).await?.finished {    // rounds; `journal` makes it resumable
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
 }
 ```
 

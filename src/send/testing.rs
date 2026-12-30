@@ -69,6 +69,15 @@ pub(crate) struct Chain {
     /// Transactions mined per sender (the nonce count of `latest`).
     pub latest: BTreeMap<String, u64>,
     pub calls: Vec<String>,
+    /// What the oracle of an OP Stack network quotes. The node then refuses a transaction
+    /// whose sender cannot pay for its gas, value and data.
+    pub data_fee: Option<u128>,
+    /// Gas of a coin transfer.
+    pub coin_gas: u64,
+    /// How many times the node still answers from an older block, by method.
+    pub behind: BTreeMap<&'static str, u32>,
+    /// How many broadcasts still break on the way to the node.
+    pub cut: u32,
 }
 
 impl Chain {
@@ -87,6 +96,10 @@ impl Chain {
             refuse: false,
             latest: BTreeMap::new(),
             calls: Vec::new(),
+            data_fee: None,
+            coin_gas: 21_000,
+            behind: BTreeMap::new(),
+            cut: 0,
         }
     }
 
@@ -118,15 +131,20 @@ impl Chain {
     }
 
     fn pending_count(&self, who: &str) -> u64 {
-        let latest = self.latest.get(who).copied().unwrap_or(0);
-        let pending = self
+        // Like a node: transactions after a gap are queued, not counted.
+        let queued: BTreeSet<u64> = self
             .sent
             .iter()
             .filter(|raw| !self.mined.contains_key(&hash_of(raw)))
             .map(|raw| decode(raw))
             .filter(|tx| tx.signer == who)
-            .count() as u64;
-        latest + pending
+            .map(|tx| tx.nonce)
+            .collect();
+        let mut next = self.latest.get(who).copied().unwrap_or(0);
+        while queued.contains(&next) {
+            next += 1;
+        }
+        next
     }
 }
 
@@ -145,10 +163,43 @@ pub(crate) fn word(value: u128) -> Value {
     json!(format!("0x{value:064x}"))
 }
 
+/// A raw transaction arrives at the node.
+fn take(chain: &mut Chain, raw: &str) -> Result<Value, ()> {
+    if chain.refuse {
+        return Err(());
+    }
+    let raw = hex::decode(raw.trim_start_matches("0x")).unwrap();
+    let hash = hash_of(&raw);
+    if let Some(data_fee) = chain.data_fee {
+        let tx = decode(&raw);
+        let held = chain.native.get(&tx.signer).copied().unwrap_or(0);
+        if BigUint::from(held) < tx.gas * tx.max_fee + tx.value + data_fee {
+            return Err(());
+        }
+    }
+    if !chain.sent.contains(&raw) {
+        chain.sent.push(raw);
+        if chain.auto_mine {
+            chain.mine(&hash, true);
+        }
+    }
+    Ok(json!(hash))
+}
+
 fn answer(chain: &mut Chain, request: &Value) -> Result<Value, ()> {
     let method = request["method"].as_str().unwrap_or_default().to_string();
     chain.calls.push(method.clone());
     let params = &request["params"];
+    if let Some(left) = chain.behind.get_mut(method.as_str())
+        && *left > 0
+    {
+        *left -= 1;
+        return match method.as_str() {
+            "eth_getTransactionReceipt" | "eth_getTransactionByHash" => Ok(Value::Null),
+            "eth_getBalance" | "eth_getTransactionCount" => Ok(json!("0x0")),
+            _ => Err(()),
+        };
+    }
     Ok(match method.as_str() {
         "eth_chainId" => json!(format!("0x{:x}", chain.chain_id)),
         "eth_gasPrice" | "eth_maxPriorityFeePerGas" => json!("0x3b9aca00"),
@@ -179,25 +230,14 @@ fn answer(chain: &mut Chain, request: &Value) -> Result<Value, ()> {
             let gas = if data.starts_with("0xe3ee160e") {
                 chain.authorization_gas
             } else if data == "0x" {
-                21_000
+                chain.coin_gas
             } else {
                 50_000
             };
             json!(format!("0x{gas:x}"))
         }
         "eth_sendRawTransaction" => {
-            if chain.refuse {
-                return Err(());
-            }
-            let raw = hex::decode(params[0].as_str().unwrap().trim_start_matches("0x")).unwrap();
-            let hash = hash_of(&raw);
-            if !chain.sent.contains(&raw) {
-                chain.sent.push(raw);
-                if chain.auto_mine {
-                    chain.mine(&hash, true);
-                }
-            }
-            json!(hash)
+            return take(chain, params[0].as_str().unwrap());
         }
         "eth_getTransactionByHash" => {
             let hash = params[0].as_str().unwrap();
@@ -214,6 +254,9 @@ fn answer(chain: &mut Chain, request: &Value) -> Result<Value, ()> {
         "eth_call" => {
             let to = params[0]["to"].as_str().unwrap();
             let data = params[0]["data"].as_str().unwrap();
+            if to == crate::data_fee::ORACLE {
+                return Ok(chain.data_fee.map_or_else(|| json!("0x"), word));
+            }
             if to != TOKEN {
                 return Ok(word(0));
             }
@@ -251,6 +294,10 @@ impl Node {
         let shared = chain.clone();
         let server = Server::start(Arc::new(move |_, body| {
             let mut chain = shared.lock().unwrap();
+            if chain.cut > 0 && body["method"] == "eth_sendRawTransaction" {
+                chain.cut -= 1;
+                return (503, Value::Null);
+            }
             let mut one = |call: &Value| match answer(&mut chain, call) {
                 Ok(result) => json!({"jsonrpc":"2.0","id":call["id"],"result":result}),
                 Err(()) => {
@@ -282,6 +329,8 @@ pub(crate) fn hash_of(raw: &[u8]) -> String {
 /// A sent EIP-1559 transaction taken apart: the fields and who signed it.
 pub(crate) struct Sent {
     pub nonce: u64,
+    pub max_fee: BigUint,
+    pub gas: BigUint,
     pub to: String,
     pub value: BigUint,
     pub data: Vec<u8>,
@@ -353,6 +402,8 @@ pub(crate) fn decode(raw: &[u8]) -> Sent {
     let parity = fields[9].1.first().copied().unwrap_or(0);
     Sent {
         nonce: u64::try_from(number(fields[1].1)).unwrap(),
+        max_fee: number(fields[3].1),
+        gas: number(fields[4].1),
         to: format!("0x{}", hex::encode(fields[5].1)),
         value: number(fields[6].1),
         data: fields[7].1.to_vec(),

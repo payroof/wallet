@@ -37,22 +37,38 @@ struct KeyboardDismissal: UIViewRepresentable {
         recognizers[ObjectIdentifier(window)] = recognizer
       }
     }
+    /// Gives up the focus once the touch is delivered: done while it is still handled, that
+    /// cancels the gesture of a SwiftUI button under it, and the first tap would do nothing.
+    /// A tap that moved the focus to another field leaves it there.
     @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
-      for window in window?.windowScene?.windows ?? [] { window.endEditing(true) }
+      let windows = window?.windowScene?.windows ?? []
+      guard let focused = windows.lazy.compactMap(\.firstResponder).first else { return }
+      Task { @MainActor in _ = focused.resignFirstResponder() }
     }
-    /// A tap in a text field moves the focus there instead.
+    /// A tap on a text field moves the focus there instead, also on one that lets touches
+    /// through to what is drawn over it.
     func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool
     {
-      var view = touch.view
-      while let current = view {
-        if current is UITextField || current is UITextView { return false }
-        view = current.superview
-      }
-      return true
+      // The screen or sheet that was touched, not what lies under it.
+      var layer = touch.view
+      while let above = layer?.superview, !(above is UIWindow) { layer = above }
+      return layer?.textInputs.contains { $0.bounds.contains(touch.location(in: $0)) } != true
     }
     func gestureRecognizer(
       _ recognizer: UIGestureRecognizer,
       shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
     ) -> Bool { true }
+  }
+}
+
+extension UIView {
+  fileprivate var firstResponder: UIView? {
+    isFirstResponder ? self : subviews.lazy.compactMap(\.firstResponder).first
+  }
+  /// The text fields in this view that can be seen.
+  fileprivate var textInputs: [UIView] {
+    if isHidden { return [] }
+    if self is UITextField || self is UITextView { return [self] }
+    return subviews.flatMap(\.textInputs)
   }
 }

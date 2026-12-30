@@ -78,16 +78,18 @@ struct SendDetails: View {
     ]
     parts.append(step.simulated ? "checked by the network" : "checked right before signing")
     if step.sponsored { parts.append("paid by \(WalletText.addressName(step.payerPath))") }
-    if let nonce = nonce(at: index) { parts.append("nonce \(nonce)") }
+    let state = state(at: index)
+    if let nonce = state?.nonce { parts.append("nonce \(nonce)") }
+    if let reason = state?.reason { parts.append(reason.text) }
     if !step.after.isEmpty {
       parts.append("after step \(step.after.map { String($0 + 1) }.joined(separator: ", "))")
     }
     return parts.joined(separator: " · ")
   }
 
-  private func nonce(at index: Int) -> UInt64? {
+  private func state(at index: Int) -> SendStepState? {
     guard let steps = model.progress?.steps, steps.indices.contains(index) else { return nil }
-    return steps[index].nonce
+    return steps[index]
   }
 
   private func amountText(_ atomic: String) -> String {
@@ -98,16 +100,16 @@ struct SendDetails: View {
   @ViewBuilder private func status(_ index: Int) -> some View {
     if let progress = model.progress, progress.steps.indices.contains(index) {
       switch progress.steps[index].state {
-      case "confirmed":
+      case .confirmed:
         Image(systemName: "checkmark.circle.fill").foregroundStyle(WalletTheme.success)
           .accessibilityLabel("Confirmed")
-      case "sent":
+      case .sent:
         Image(systemName: "paperplane.fill").foregroundStyle(WalletTheme.accent)
           .accessibilityLabel("Sent")
-      case "failed", "skipped":
+      case .failed, .skipped:
         Image(systemName: "xmark.circle.fill").foregroundStyle(WalletTheme.danger)
           .accessibilityLabel("Not sent")
-      default:
+      case .waiting:
         Image(systemName: "clock").foregroundStyle(WalletTheme.muted)
           .accessibilityLabel("Waiting")
       }

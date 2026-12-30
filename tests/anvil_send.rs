@@ -139,7 +139,7 @@ fn check_steps(anvil: &Anvil, plan: &Value, progress: &Value) -> Vec<Sent> {
     let mut txs = Vec::new();
     for (step, state) in steps.iter().zip(states) {
         assert_eq!(state["state"], "confirmed", "{state}");
-        let tx = sent(anvil, state["detail"].as_str().expect("hash"));
+        let tx = sent(anvil, state["hash"].as_str().expect("hash"));
         assert!(tx.gas_used <= num(&step["gas_limit"]));
         assert!(
             tx.gas_cost <= num(&step["maximum_fee"]),

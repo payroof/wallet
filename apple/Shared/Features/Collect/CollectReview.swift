@@ -18,6 +18,13 @@ struct CollectReview: View {
     VStack(alignment: .leading, spacing: 14) {
       summary
       if let preview = review?.preview {
+        if let asset,
+          model.state.feeOutweighs(preview.expectedGasFee, amount: preview.received, asset: asset)
+        {
+          WalletNote(
+            "The network fee is more than what arrives. Collecting several payments at once, or when the network is cheaper, costs less.",
+            tone: .warning, icon: "exclamationmark.triangle")
+        }
         if preview.more {
           WalletNote(
             "More addresses hold money than one collection takes. Collect again afterwards.",
@@ -65,9 +72,13 @@ struct CollectReview: View {
             WalletDetailRow(label: "On the addresses", value: amount(preview.balance))
           }
           WalletDetailRow(
-            label: "Maximum gas",
-            value: model.state.feeAmount(
-              preview?.maximumGasFee ?? plan.maximumFee, chain: plan.network),
+            label: "Network fee",
+            value: "about "
+              + model.state.feeAmount(
+                preview?.expectedGasFee ?? plan.expectedFee, chain: plan.network)
+              + ", at most "
+              + model.state.feeAmount(
+                preview?.maximumGasFee ?? plan.maximumFee, chain: plan.network),
             emphasis: true)
           WalletDetailRow(
             label: "Sent as",
