@@ -118,22 +118,35 @@ struct SendLimit: Equatable, Sendable {
   var more = false
 }
 
+/// How much to send. Typed text never gets past the form: only exact atomic units do.
+enum SendAmount: Equatable, Sendable {
+  case everything
+  case atomic(String)
+}
+
 /// Why the core could not make a plan.
 enum SendProblem: Decodable, Equatable, Sendable {
-  case insufficientFunds(held: String, needed: String)
+  /// `gas`: the account holds enough, but nobody can pay the gas of the rest. The coin the
+  /// first of those addresses lacks.
+  case insufficientFunds(held: String, needed: String, gas: String? = nil)
   case noGasPayer(held: String, needed: String)
   case feeBudget(budget: String, needed: String)
+  /// There is some, but moving any of it costs too large a share of it.
+  case notWorthFee(held: String)
   case feeAboveCap(quoted: String, cap: String)
   case noAddresses
-  private enum Keys: String, CodingKey { case code, held, needed, budget, quoted, cap }
+  private enum Keys: String, CodingKey { case code, held, needed, gas, budget, quoted, cap }
   init(from decoder: Decoder) throws {
     let values = try decoder.container(keyedBy: Keys.self)
     func text(_ key: Keys) throws -> String { try values.decode(String.self, forKey: key) }
     switch try values.decode(String.self, forKey: .code) {
     case "insufficient_funds":
-      self = .insufficientFunds(held: try text(.held), needed: try text(.needed))
+      self = .insufficientFunds(
+        held: try text(.held), needed: try text(.needed),
+        gas: try values.decodeIfPresent(String.self, forKey: .gas))
     case "no_gas_payer": self = .noGasPayer(held: try text(.held), needed: try text(.needed))
     case "fee_budget": self = .feeBudget(budget: try text(.budget), needed: try text(.needed))
+    case "not_worth_fee": self = .notWorthFee(held: try text(.held))
     case "fee_above_cap": self = .feeAboveCap(quoted: try text(.quoted), cap: try text(.cap))
     case "no_addresses": self = .noAddresses
     default:

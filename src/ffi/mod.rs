@@ -597,7 +597,7 @@ impl Wallet {
             let (endpoint, _) = self.request(&endpoint, &chain, &[])?;
             crate::networks::validate_rpc(&endpoint, local_development())?;
             let http = crate::http::client()?;
-            crate::runtime()?.block_on(crate::rpc::check_chain(&http, &endpoint, &chain))
+            crate::runtime()?.block_on(crate::rpc::probe_chain(&http, &endpoint, &chain))
         })())
     }
     /// A token contract's own symbol, name and decimals, to prefill Add token. Read-only.

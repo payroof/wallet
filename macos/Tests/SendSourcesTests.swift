@@ -63,12 +63,17 @@ final class SendSourcesTests: XCTestCase {
     let json = """
       {"min_amounts":{},"gap_limit":500,"scan_batch":50,"max_sources":200,"run_batch":25,
        "max_fee_percent":25,"max_fee_per_gas":null,"max_total_fee":null,"gas_help":true,
-       "gas_payers":["m/44'/60'/0'/0/1"]}
+       "gas_payers":[{"chain":"eip155:137","path":"m/44'/60'/0'/1/3"},
+                     {"chain":"eip155:137","path":"m/44'/60'/1'/0/0"},
+                     {"chain":"eip155:8453","path":"m/44'/60'/0'/0/1"}]}
       """
     let settings = try SendCoding.decode(SendSettings.self, json)
     XCTAssertEqual(settings.maxSources, 200)
     XCTAssertTrue(settings.gasHelp)
-    XCTAssertEqual(settings.gasPayers, ["m/44'/60'/0'/0/1"])
+    let polygon: ChainID = "eip155:137"
+    XCTAssertEqual(settings.payers(chain: polygon, slot: 0), ["m/44'/60'/0'/1/3"])
+    XCTAssertEqual(settings.payers(chain: polygon, slot: 1), ["m/44'/60'/1'/0/0"])
+    XCTAssertEqual(settings.payers(chain: polygon, slot: 10), [])
     XCTAssertNil(settings.maxFeePerGas)
   }
 

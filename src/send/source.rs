@@ -30,6 +30,14 @@ pub trait Feed: Send {
 
     /// The next at most `max` candidates; an empty page means the feed is exhausted.
     fn next(&mut self, max: usize) -> PageFuture<'_>;
+
+    /// The addresses at the paths `named` that hold some of the network's coin, then the at
+    /// most `max` believed to hold the most, whatever they hold of the asset: they can pay gas
+    /// for the others. Does not move the walk. A feed that knows no balances names none; those
+    /// it walks past are noticed all the same.
+    fn coin_holders(&self, _max: usize, _named: &[String]) -> anyhow::Result<Vec<Candidate>> {
+        Ok(Vec::new())
+    }
 }
 
 /// The payment addresses of an account, derived from its public key in index order.

@@ -73,6 +73,7 @@ async fn main() -> anyhow::Result<()> {
         asset: chain.native(),
         mode: Mode::Eip1559,
         development: false,
+        slot: 0,
         own: vec![("m/44'/60'/0'/0/0".into(), own)],
         feed: Box::new(DerivedRange::new(xpub, 0, 0)?),
         settings,

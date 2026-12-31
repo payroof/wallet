@@ -12,16 +12,20 @@ extension SendRun {
 
 extension SendProblem {
   /// A short message for the user. `asset` is what is being sent, `native` the coin
-  /// that pays fees on its network.
+  /// that pays fees on its network. It has to fit the four lines of a toast on a phone.
   func message(asset: WalletAsset, native: WalletAsset?) -> String {
     let coin = native ?? asset
     switch self {
-    case .insufficientFunds(let held, _):
+    case .insufficientFunds(let held, _, let gas):
       let most = ExactAmount.short(held, decimals: asset.decimals)
       guard AtomicText.compare(held, "0") == 1 else {
         return asset.isNative
           ? "Not enough \(asset.symbol) to cover the network fee."
           : "No \(asset.symbol) to send in this account."
+      }
+      if let gas {
+        return
+          "You can send up to \(most) \(asset.symbol) now. The rest needs about \(ExactAmount.rounded(gas, decimals: coin.decimals, rounding: .up)) \(coin.symbol) per address for the network fee."
       }
       // A network's coin pays its own transfer fees, so less than it holds can be sent.
       return asset.isNative
@@ -29,10 +33,13 @@ extension SendProblem {
         : "You can send up to \(most) \(asset.symbol): that's all this account holds."
     case .noGasPayer(_, let needed):
       return
-        "No address holds enough \(coin.symbol) to pay the network fee for these transfers (about \(ExactAmount.rounded(needed, decimals: coin.decimals, rounding: .up)) needed). Add some \(coin.symbol) to one of your addresses."
+        "No address holds enough \(coin.symbol) for the network fee. Add about \(ExactAmount.rounded(needed, decimals: coin.decimals, rounding: .up)) \(coin.symbol) to any of your addresses."
     case .feeBudget(_, let needed):
       return
         "Your fee budget is too small: one transfer alone needs up to \(ExactAmount.rounded(needed, decimals: coin.decimals, rounding: .up)) \(coin.symbol). Raise it under Advanced."
+    case .notWorthFee(let held):
+      return
+        "The network fee would take too much of these \(ExactAmount.short(held, decimals: asset.decimals)) \(asset.symbol). Wait for more, or allow a larger share under Advanced."
     case .feeAboveCap:
       return
         "The network fee is above your limit right now. Try again later or raise the limit under Advanced."

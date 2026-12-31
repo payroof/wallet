@@ -40,7 +40,7 @@ changed.
 | Sources | Everything the account holds of the asset, largest balances first, and only as many as the amount needs. Max uses them all, up to `max_sources` per send (default 200); the review says when more are waiting, and sending again takes the next ones. |
 | One address is enough | When one address covers the whole amount, it is used alone, preferring one that pays its own fee. |
 | Own gas | A source holding enough coin for its own transfer pays its own fee. |
-| No gas | A source holding a token but no coin is paid for by a **gas payer**: with a signed permission when the token supports one (EIP-3009, then EIP-2612), else with a top-up of the exact coin its transfer needs. The payer is chosen by the planner (the account address holding the most coin) or named under Advanced; several may share the load. No payer can afford it: that source is left out, or, when nothing can be sent, a plain "no address holds enough coin to pay the network fee". |
+| No gas | A source holding a token but no coin is paid for by a **gas payer**: with a signed permission when the token supports one (EIP-3009, then EIP-2612), else with a top-up of the exact coin its transfer needs. The account's own addresses pay first, the one with the most coin before the others. When they cannot pay for everything, payment addresses that hold coin do too: a customer who paid in the coin left the gas for the tokens of the others (addresses screening flags never pay). Or name the payers under Advanced, payment addresses included; the choice counts for that network and account. Several may share the load. No payer can afford it: that source is left out; when an exact amount needs it, the answer says how much can go now and how much coin the rest lacks; and when nothing can be sent, a plain "no address holds enough coin to pay the network fee". |
 | Dust | A source whose transfer fee is more than `max_fee_percent` (25) of what it holds is left out, using the coin's and the asset's prices for tokens. A figure under Advanced sets a smallest balance too. |
 | Data fee | OP Stack networks (Base, Optimism) charge for a transaction's data on top of its gas. The network's `GasPriceOracle` states the most it can be; twice that is set aside in Max, in top-ups and in every maximum fee, and only what is used is charged. An operator fee, which none of the preset networks charges, is not counted. |
 | Fees | `max_fee_per_gas` refuses to plan above a fee cap per gas; `max_total_fee` bounds the worst-case fees of one plan. |
@@ -62,9 +62,11 @@ in; the plan and the reason for everything left out come out.
   watch key in index order, read in JSON-RPC batches until a gap of `gap_limit` (500) empty
   ones. Funds beyond a gap are not found.
 * **A `create2` project** has no keys for its deposit addresses, so a send never draws on
-  them: they are collected.
+  them, and coin on them pays no gas: they are collected.
 
-Either way memory is bounded by `max_sources`.
+Either way memory is bounded by `max_sources`, and by 20 more addresses that only pay gas.
+`Feed::coin_holders` names those from the cached balances, so that a payer is found without
+reading every address.
 
 ## Collecting from deposit contracts
 

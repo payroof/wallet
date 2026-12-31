@@ -22,8 +22,20 @@ const LONGEST_WAIT: u64 = 10;
 #[error("RPC request rejected")]
 pub struct Rejected;
 
-/// One call; the node's `error` object is reported only as a rejection.
+/// One call; the node's `error` object is reported only as a rejection. A node that limits the
+/// rate is given time, like in the reads of many: such a refusal says nothing was done, so
+/// repeating is safe for a signed transaction too.
 pub async fn rpc(
+    http: &reqwest::Client,
+    endpoint: &str,
+    method: &str,
+    params: Value,
+) -> anyhow::Result<Value> {
+    result(&read(http, endpoint, &request(1, method, &params)).await?)
+}
+
+/// One call without patience: for what is not worth waiting for when the node limits the rate.
+pub async fn rpc_once(
     http: &reqwest::Client,
     endpoint: &str,
     method: &str,
@@ -108,10 +120,26 @@ pub async fn check_chain(
     endpoint: &str,
     chain: &str,
 ) -> anyhow::Result<()> {
-    let actual = parse_quantity(&rpc(http, endpoint, "eth_chainId", json!([])).await?)?;
+    same_chain(&rpc(http, endpoint, "eth_chainId", json!([])).await?, chain)
+}
+
+/// The same without patience, to choose between endpoints: one that limits the rate now is
+/// not the one to use now.
+pub async fn probe_chain(
+    http: &reqwest::Client,
+    endpoint: &str,
+    chain: &str,
+) -> anyhow::Result<()> {
+    same_chain(
+        &rpc_once(http, endpoint, "eth_chainId", json!([])).await?,
+        chain,
+    )
+}
+
+fn same_chain(answer: &Value, chain: &str) -> anyhow::Result<()> {
     let expected: ChainId = chain.parse()?;
     anyhow::ensure!(
-        BigUint::from(expected.number()) == actual,
+        BigUint::from(expected.number()) == parse_quantity(answer)?,
         "RPC chain mismatch"
     );
     Ok(())
@@ -282,7 +310,10 @@ mod tests {
                 return (429, json!({"error": "slow down"}));
             }
             let answer = |call: &Value| json!({"jsonrpc":"2.0","id":call["id"],"result":"0x1"});
-            let answers = body.as_array().unwrap().iter().map(answer).collect();
+            let answers = match body.as_array() {
+                Some(calls) => calls.iter().map(answer).collect(),
+                None => answer(body),
+            };
             (200, answers)
         }));
         (server, asked)
@@ -306,6 +337,19 @@ mod tests {
         assert_eq!(asked.len(), 4);
         assert!(asked.iter().all(|body| *body == asked[0]));
         drop(asked);
+        server.finish();
+    }
+
+    #[tokio::test]
+    async fn a_rate_limited_call_is_repeated_but_a_probe_moves_on() {
+        let http = crate::http::client().unwrap();
+        let (server, asked) = limited(2);
+        assert!(probe_chain(&http, &server.base, "eip155:1").await.is_err());
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        check_chain(&http, &server.base, "eip155:1").await.unwrap();
+        assert_eq!(asked.lock().unwrap().len(), 3);
+        probe_chain(&http, &server.base, "eip155:1").await.unwrap();
+        assert!(probe_chain(&http, &server.base, "eip155:2").await.is_err());
         server.finish();
     }
 

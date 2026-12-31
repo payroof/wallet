@@ -239,7 +239,17 @@ fn a_source_no_payer_can_afford_is_left_out_and_everything_still_goes() {
         Case::token(holders.clone(), 400).problem(),
         Problem::InsufficientFunds {
             held: n(300),
-            needed: n(400)
+            needed: n(400),
+            gas: Some(n(150_000))
+        }
+    );
+    // More than there is, with or without gas: only what is missing counts.
+    assert_eq!(
+        Case::token(holders.clone(), 501).problem(),
+        Problem::InsufficientFunds {
+            held: n(300),
+            needed: n(501),
+            gas: None
         }
     );
     // Nobody can pay at all: a gas payer problem, in plain data.
@@ -267,7 +277,8 @@ fn a_self_paying_source_that_pays_for_others_keeps_what_its_own_transfer_needs()
         case.problem(),
         Problem::InsufficientFunds {
             held: n(300),
-            needed: n(600)
+            needed: n(600),
+            gas: Some(n(150_000))
         }
     );
     let holders = vec![holder(0, 300, 0), holder(1, 300, 151_000)];
@@ -357,7 +368,8 @@ fn native_coin_sources_pay_their_own_fee_and_spend_balance_minus_it() {
         case.problem(),
         Problem::InsufficientFunds {
             held: n(4_000),
-            needed: n(4_001)
+            needed: n(4_001),
+            gas: None
         }
     );
     case.want = None;
@@ -384,6 +396,10 @@ fn dust_that_costs_more_than_it_moves_is_skipped_when_its_worth_is_known() {
     let plan = case.plan();
     assert_eq!(legs(&plan), [(holders[0].address.clone(), 1_000_000)]);
     assert_eq!(plan.skipped[0].reason, Skip::FeeTooHigh);
+    // Alone, it is there but not worth moving, which is not the same as nothing.
+    let mut alone = Case::max(vec![holder(1, 1, NATIVE)]);
+    alone.worth.clone_from(&case.worth);
+    assert_eq!(alone.problem(), Problem::NotWorthFee { held: n(1) });
     // Without prices only the user's minimum (applied before planning) decides.
     case.worth = None;
     assert_eq!(case.plan().sources.len(), 2);
@@ -443,7 +459,8 @@ fn problems_are_structured() {
         short.problem(),
         Problem::InsufficientFunds {
             held: n(11),
-            needed: n(12)
+            needed: n(12),
+            gas: None
         }
     );
     assert_eq!(

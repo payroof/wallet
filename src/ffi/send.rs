@@ -67,8 +67,21 @@ struct SweepDraft {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 struct Documents {
-    settings: Settings,
+    /// Read on their own: see [`Documents::settings`].
+    settings: serde_json::Value,
     list: AddressList,
+}
+
+impl Documents {
+    /// The settings, or the defaults when another version wrote them. They must not take the
+    /// list down with them: a wallet that forgets whom to refuse is worse than one that
+    /// forgets a limit.
+    fn settings(&self) -> Settings {
+        Settings::deserialize(&self.settings)
+            .ok()
+            .filter(|settings| settings.validate().is_ok())
+            .unwrap_or_default()
+    }
 }
 
 /// Prices of the coin and of the asset, in one currency.
@@ -189,7 +202,8 @@ impl Wallet {
 
 #[uniffi::export]
 impl Wallet {
-    /// Loads what `send_documents` returned earlier (empty text is the defaults).
+    /// Loads what `send_documents` returned earlier (empty text is the defaults). Settings this
+    /// version cannot read become the defaults; a list it cannot read is refused.
     pub fn send_load(&self, document_json: String) -> Result<(), WalletError> {
         checked((|| {
             let documents: Documents = if document_json.trim().is_empty() {
@@ -197,9 +211,8 @@ impl Wallet {
             } else {
                 serde_json::from_str(&document_json)?
             };
-            documents.settings.validate()?;
             let mut i = self.lock_inner()?;
-            i.send.settings = documents.settings;
+            i.send.settings = documents.settings();
             i.send.list = documents.list;
             Ok(())
         })())
@@ -308,6 +321,7 @@ impl Wallet {
                 asset,
                 mode: Mode::from_legacy(legacy),
                 development: local_development(),
+                slot: request.slot,
                 own: paths.into_iter().zip(addresses).collect(),
                 feed,
                 settings,
@@ -366,6 +380,17 @@ impl Wallet {
             };
             Ok(serde_json::to_string(&engine.view(&filter)?)?)
         }))
+    }
+
+    /// The addresses that hold the network's coin and may pay gas for the others, payment
+    /// addresses included, the most coin first: `[{"path", "address", "own", "native"}]`.
+    pub fn send_payers(&self) -> Result<String, WalletError> {
+        checked((|| {
+            let mut engine = self.take_engine()?;
+            let payers = crate::runtime()?.block_on(engine.payers());
+            self.return_engine(engine);
+            Ok(serde_json::to_string(&payers?)?)
+        })())
     }
 
     /// Includes (`Some(true)`), excludes (`Some(false)`) or returns to the default (`None`)
@@ -505,5 +530,34 @@ impl Wallet {
         if let Ok(mut i) = self.inner.lock() {
             i.send.end();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreadable_settings_do_not_take_the_deny_list_with_them() {
+        let mut list = AddressList::default();
+        let bad = "0x00000000000000000000000000000000000bad01";
+        list.set(bad, crate::screening::ListKind::Deny, "").unwrap();
+        let read = |settings: serde_json::Value| -> Documents {
+            serde_json::from_value(json!({"settings": settings, "list": &list})).unwrap()
+        };
+        let kept = Settings {
+            gap_limit: 900,
+            ..Settings::default()
+        };
+        assert_eq!(read(json!(kept)).settings(), kept);
+        for old in [
+            json!({"gas_payers": ["m/44'/60'/0'/0/1"]}),
+            json!({"gap_limit": 0}),
+        ] {
+            let documents = read(old);
+            assert_eq!(documents.settings(), Settings::default());
+            assert_eq!(documents.list.len(), 1);
+        }
+        assert!(serde_json::from_str::<Documents>(r#"{"list": 5}"#).is_err());
     }
 }

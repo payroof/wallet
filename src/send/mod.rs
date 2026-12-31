@@ -47,6 +47,23 @@ pub(crate) mod dec {
         serializer.collect_str(value)
     }
 
+    /// The same for an amount that may be missing.
+    pub mod optional {
+        use super::BigUint;
+        use serde::Serializer;
+
+        #[allow(clippy::ref_option, reason = "the signature serde calls")]
+        pub fn serialize<S: Serializer>(
+            value: &Option<BigUint>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            match value {
+                Some(value) => serializer.collect_str(value),
+                None => serializer.serialize_none(),
+            }
+        }
+    }
+
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BigUint, D::Error> {
         let text = String::deserialize(deserializer)?;
         crate::assets::atomic(&text).map_err(serde::de::Error::custom)

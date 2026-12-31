@@ -112,7 +112,8 @@ first and only as many as needed. Every leg gets a gas method in order of prefer
 source pays (`transfer`), a gas payer submits an EIP-3009 `transferWithAuthorization`, an
 EIP-2612 `permit` + `transferFrom`, or a payer `top_up` of the exact fee followed by the
 source's `transfer`. The gas payer is the account address with the most coin that covers
-every fee it fronts, or the addresses the user named. A token's EIP-712 domain and standards
+every fee it fronts, then payment addresses that hold coin, or the addresses the user named for
+that network (`send_payers` lists who can). A token's EIP-712 domain and standards
 are proven with `eth_call` only (separator must match on chain); anything unproven falls back
 to a top-up.
 

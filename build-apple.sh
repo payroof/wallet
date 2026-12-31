@@ -44,7 +44,7 @@ if [[ "$product" == ios-device-local ]]; then
   target=aarch64-apple-ios; architecture=arm64; sdk=iphoneos; product=ios; derived_suffix=-device-local
   destination="${DEVICE_ID:+id=$DEVICE_ID}"; destination="${destination:-generic/platform=iOS}"
   signing=(-allowProvisioningUpdates -allowProvisioningDeviceRegistration CODE_SIGN_STYLE=Automatic
-    "DEVELOPMENT_TEAM=$DEVELOPMENT_TEAM" "PRODUCT_BUNDLE_IDENTIFIER=${BUNDLE_ID:-top.payroof.wallet}.local"
+    "DEVELOPMENT_TEAM=$DEVELOPMENT_TEAM" "WALLET_BUNDLE_ID=${BUNDLE_ID:-top.payroof.wallet}.local"
     "INFOPLIST_KEY_NSLocalNetworkUsageDescription=Connect to the Payroof test stack on your Mac"
     INFOPLIST_FILE=Info-Local.plist)
   local_ios=1
@@ -61,7 +61,7 @@ architecture=${architecture:-$(uname -m)}
     destination="${DEVICE_ID:+id=$DEVICE_ID}"; destination="${destination:-generic/platform=iOS}"
     signing=(-allowProvisioningUpdates -allowProvisioningDeviceRegistration CODE_SIGN_STYLE=Automatic
       "DEVELOPMENT_TEAM=$DEVELOPMENT_TEAM")
-    if [[ -n "${BUNDLE_ID:-}" ]]; then signing+=("PRODUCT_BUNDLE_IDENTIFIER=$BUNDLE_ID"); fi ;;
+    if [[ -n "${BUNDLE_ID:-}" ]]; then signing+=("WALLET_BUNDLE_ID=$BUNDLE_ID"); fi ;;
   ios-simulator) case "$(uname -m)" in arm64) target=aarch64-apple-ios-sim ;; x86_64) target=x86_64-apple-ios ;; *) exit 2 ;; esac; sdk=iphonesimulator; destination='generic/platform=iOS Simulator'; product=ios ;;
    *) echo 'usage: build-apple.sh [macos|macos-universal|macos-local|ios|ios-device|ios-device-local|ios-simulator]' >&2; exit 2 ;;
 esac

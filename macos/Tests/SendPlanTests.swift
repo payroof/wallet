@@ -72,11 +72,17 @@ final class SendPlanTests: XCTestCase {
       try problem(#"{"problem":{"code":"insufficient_funds","held":"5","needed":"9"}}"#),
       .insufficientFunds(held: "5", needed: "9"))
     XCTAssertEqual(
+      try problem(
+        #"{"problem":{"code":"insufficient_funds","held":"5","needed":"9","gas":"7"}}"#),
+      .insufficientFunds(held: "5", needed: "9", gas: "7"))
+    XCTAssertEqual(
       try problem(#"{"problem":{"code":"no_gas_payer","held":"0","needed":"1000000000000000"}}"#),
       .noGasPayer(held: "0", needed: "1000000000000000"))
     XCTAssertEqual(
       try problem(#"{"problem":{"code":"fee_budget","budget":"5","needed":"9"}}"#),
       .feeBudget(budget: "5", needed: "9"))
+    XCTAssertEqual(
+      try problem(#"{"problem":{"code":"not_worth_fee","held":"5"}}"#), .notWorthFee(held: "5"))
     XCTAssertEqual(
       try problem(#"{"problem":{"code":"fee_above_cap","quoted":"9","cap":"5"}}"#),
       .feeAboveCap(quoted: "9", cap: "5"))
@@ -110,7 +116,7 @@ final class SendPlanTests: XCTestCase {
       SendProblem.noGasPayer(held: "0", needed: "1500000000000000000").message(
         asset: usdc, native: pol
       ).hasPrefix(
-        "No address holds enough POL to pay the network fee for these transfers (about 1.5"))
+        "No address holds enough POL for the network fee. Add about 1.5"))
     XCTAssertTrue(
       SendProblem.feeAboveCap(quoted: "2", cap: "1").message(asset: usdc, native: pol)
         .contains("above your limit"))
@@ -118,6 +124,12 @@ final class SendPlanTests: XCTestCase {
       SendProblem.insufficientFunds(held: "1500000", needed: "2000000").message(
         asset: usdc, native: pol),
       "You can send up to 1.5 USDC: that's all this account holds.")
+    // The account holds more, but not the coin to move it.
+    XCTAssertEqual(
+      SendProblem.insufficientFunds(held: "1500000", needed: "2000000", gas: "79500000000000000")
+        .message(asset: usdc, native: pol),
+      "You can send up to 1.5 USDC now. The rest needs about 0.0795 POL per address for the network fee."
+    )
     // The network's coin pays its own fee: the most it can send is less than it holds,
     // and the message says why (the report: 0.04116 shown, 0.04113 sendable, rounded down).
     XCTAssertEqual(

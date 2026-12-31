@@ -27,6 +27,11 @@ pub struct Found {
 }
 
 impl Found {
+    /// Whether its coin may pay gas for other addresses.
+    pub fn may_pay(&self) -> bool {
+        self.own || self.verdict.level == Level::Clean
+    }
+
     /// Whether the payers of the whole balance are known. `None` for the account's own
     /// addresses, which are not paid by customers.
     pub fn payer_checked(&self) -> Option<bool> {

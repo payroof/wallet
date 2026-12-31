@@ -11,8 +11,8 @@
 //!    dust (when its worth is known, see [`Worth`]).
 //! 4. A source holding enough coin pays its own gas. Otherwise a gas payer does: with a
 //!    signed authorization or permit when the token supports one (the cheapest), else with
-//!    a top-up of the coin. The payer is the user's choice, or the account address holding
-//!    the most coin. A source no payer can afford is left out.
+//!    a top-up of the coin. The payer is the user's choice, or the address holding the most
+//!    coin among those offered. A source no payer can afford is left out.
 //! 5. The plan's worst-case fees stay within the user's budget.
 //!
 //! A fee is the gas at the fee cap plus, on OP Stack networks, the data fee ([`DataFees`]).
@@ -308,6 +308,10 @@ pub enum Problem {
         held: BigUint,
         #[serde(with = "dec")]
         needed: BigUint,
+        /// The account holds enough, but the rest is on addresses whose gas nobody can pay:
+        /// the coin (wei) the first of them lacks.
+        #[serde(with = "dec::optional", skip_serializing_if = "Option::is_none")]
+        gas: Option<BigUint>,
     },
     /// Sources hold the asset but nobody can pay their gas.
     NoGasPayer {
@@ -323,6 +327,12 @@ pub enum Problem {
         #[serde(with = "dec")]
         needed: BigUint,
     },
+    /// There is some, but moving any of it costs too large a share of it.
+    NotWorthFee {
+        /// What the addresses left out for that hold.
+        #[serde(with = "dec")]
+        held: BigUint,
+    },
     /// The network's fee is above the cap the user set.
     FeeAboveCap {
         #[serde(with = "dec")]
@@ -336,6 +346,22 @@ pub enum Problem {
 pub enum Outcome {
     Plan(Box<Plan>),
     Problem(Problem),
+}
+
+impl Outcome {
+    /// Whether more could be sent if somebody paid the gas. A payment of an exact amount that
+    /// has a plan lacks nothing.
+    pub fn lacks_gas(&self, want: Want<'_>) -> bool {
+        match self {
+            Self::Plan(plan) => {
+                matches!(want, Want::Max) && plan.skipped.iter().any(|s| s.reason == Skip::NoGas)
+            }
+            Self::Problem(problem) => matches!(
+                problem,
+                Problem::NoGasPayer { .. } | Problem::InsufficientFunds { gas: Some(_), .. }
+            ),
+        }
+    }
 }
 
 /// How one leg's gas is paid.
@@ -572,6 +598,9 @@ fn select<'a>(input: &Input<'a>, want: Want<'_>) -> Selection<'a> {
             });
         };
         let Some(method) = method_for(input, holder) else {
+            short
+                .gas
+                .get_or_insert_with(|| (holder.native.clone(), transfer_fee(input, holder)));
             reject(&mut skipped, Skip::NoGas);
             continue;
         };
@@ -774,15 +803,37 @@ pub fn build(input: &Input<'_>) -> Outcome {
             Want::Amount(_) => most(input),
             Want::Max => BigUint::default(),
         };
+        let left = |reason: Skip| {
+            selection
+                .skipped
+                .iter()
+                .filter(|s| s.reason == reason)
+                .filter_map(|s| input.holders.iter().find(|h| h.path == s.path))
+                .fold(BigUint::default(), |sum, h| sum + &h.balance)
+        };
+        let gasless = left(Skip::NoGas);
+        let dust = left(Skip::FeeTooHigh);
         let Shortage { gas, budget } = selection.short;
         return Outcome::Problem(if held != BigUint::default() {
-            Problem::InsufficientFunds { held, needed }
+            Problem::InsufficientFunds {
+                held,
+                needed,
+                gas: gas
+                    .filter(|_| selection.remaining <= gasless)
+                    .map(|(_, cost)| cost),
+            }
         } else if let Some((held, needed)) = gas {
             Problem::NoGasPayer { held, needed }
         } else if let Some((budget, needed)) = budget {
             Problem::FeeBudget { budget, needed }
+        } else if dust != BigUint::default() {
+            Problem::NotWorthFee { held: dust }
         } else {
-            Problem::InsufficientFunds { held, needed }
+            Problem::InsufficientFunds {
+                held,
+                needed,
+                gas: None,
+            }
         });
     }
     let steps = build_steps(input, &selection);
@@ -816,6 +867,7 @@ pub fn build(input: &Input<'_>) -> Outcome {
         return Outcome::Problem(Problem::InsufficientFunds {
             held: BigUint::default(),
             needed,
+            gas: None,
         });
     }
     Outcome::Plan(Box::new(plan))

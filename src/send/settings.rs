@@ -2,13 +2,13 @@
 //! safe and every setting sits under "Advanced". The host stores the JSON this module
 //! reads and writes and never interprets it.
 use crate::assets::atomic;
-use crate::ids::AssetId;
+use crate::ids::{AssetId, ChainId};
 use num_bigint::BigUint;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Most gas payers the user may name.
-const MAX_PAYERS: usize = 8;
+/// Most gas payers the user may name, over all networks and accounts.
+const MAX_PAYERS: usize = 200;
 
 /// Send settings.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,9 +32,20 @@ pub struct Settings {
     pub max_total_fee: Option<String>,
     /// Pay the gas of addresses that hold none, from a gas payer.
     pub gas_help: bool,
-    /// Derivation paths of the addresses that may pay gas for others, in order of
-    /// preference. Empty: the planner chooses.
-    pub gas_payers: Vec<String>,
+    /// The addresses that may pay gas for others, in order of preference. For a network and
+    /// an account without any, the planner chooses.
+    pub gas_payers: Vec<GasPayer>,
+}
+
+/// An address the user chose to pay gas on one network: coin on one network pays for nothing
+/// on another.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GasPayer {
+    /// The network's ID.
+    pub chain: String,
+    /// The address's derivation path.
+    pub path: String,
 }
 
 impl Default for Settings {
@@ -52,6 +63,11 @@ impl Default for Settings {
             gas_payers: Vec::new(),
         }
     }
+}
+
+/// What the derivation paths of an account begin with.
+fn account(slot: u32) -> String {
+    format!("m/44'/60'/{slot}'/")
 }
 
 /// An optional decimal wei amount.
@@ -95,8 +111,13 @@ pub enum Edit {
         /// Whether to pay it.
         enabled: bool,
     },
-    /// Names the addresses that may pay gas, in order of preference.
+    /// Names the addresses of one account that may pay gas on one network, in order of
+    /// preference. The choices for other networks and accounts stay.
     SetGasPayers {
+        /// The network's ID.
+        chain: String,
+        /// The account.
+        slot: u32,
         /// Derivation paths. Empty lets the planner choose.
         paths: Vec<String>,
     },
@@ -136,7 +157,20 @@ impl Settings {
                 next.max_total_fee = max_total_fee;
             }
             Edit::SetGasHelp { enabled } => next.gas_help = enabled,
-            Edit::SetGasPayers { paths } => next.gas_payers = paths,
+            Edit::SetGasPayers { chain, slot, paths } => {
+                let account = account(slot);
+                anyhow::ensure!(
+                    paths.iter().all(|p| p.starts_with(&account)),
+                    "a gas payer of another account"
+                );
+                next.gas_payers
+                    .retain(|p| p.chain != chain || !p.path.starts_with(&account));
+                next.gas_payers
+                    .extend(paths.into_iter().map(|path| GasPayer {
+                        chain: chain.clone(),
+                        path,
+                    }));
+            }
         }
         next.validate()?;
         *self = next;
@@ -180,13 +214,24 @@ impl Settings {
         anyhow::ensure!(
             self.gas_payers.len() <= MAX_PAYERS
                 && self.gas_payers.iter().enumerate().all(|(i, p)| {
-                    p.len() <= 64
-                        && p.parse::<bip32::DerivationPath>().is_ok()
+                    p.path.len() <= 64
+                        && p.path.parse::<bip32::DerivationPath>().is_ok()
+                        && p.chain.parse::<ChainId>().is_ok()
                         && !self.gas_payers[..i].contains(p)
                 }),
             "invalid gas payers"
         );
         Ok(())
+    }
+
+    /// The paths of the gas payers the user chose for `slot` on `chain`, in order.
+    pub fn payers(&self, chain: ChainId, slot: u32) -> Vec<String> {
+        let (chain, account) = (chain.to_string(), account(slot));
+        self.gas_payers
+            .iter()
+            .filter(|p| p.chain == chain && p.path.starts_with(&account))
+            .map(|p| p.path.clone())
+            .collect()
     }
 
     /// The fee cap per gas the user set, if any.
@@ -230,8 +275,11 @@ mod tests {
             r#"{"op":"limits","max_sources":1001}"#,
             r#"{"op":"set_minimum","asset":"eip155:1/slip44:60","amount":"x"}"#,
             r#"{"op":"fee_limits","max_fee_per_gas":"-5"}"#,
-            r#"{"op":"set_gas_payers","paths":["nope"]}"#,
-            r#"{"op":"set_gas_payers","paths":["m/44'/60'/0'/0/1","m/44'/60'/0'/0/1"]}"#,
+            r#"{"op":"set_gas_payers","chain":"eip155:1","slot":0,"paths":["nope"]}"#,
+            r#"{"op":"set_gas_payers","chain":"eip155:1","slot":0,"paths":["m/44'/60'/0'/x"]}"#,
+            r#"{"op":"set_gas_payers","chain":"mainnet","slot":0,"paths":["m/44'/60'/0'/0/1"]}"#,
+            r#"{"op":"set_gas_payers","chain":"eip155:1","slot":0,"paths":["m/44'/60'/1'/0/1"]}"#,
+            r#"{"op":"set_gas_payers","chain":"eip155:1","slot":0,"paths":["m/44'/60'/0'/0/1","m/44'/60'/0'/0/1"]}"#,
         ] {
             assert!(s.edit(serde_json::from_str(bad).unwrap()).is_err(), "{bad}");
             assert_eq!(s, before);
@@ -239,16 +287,33 @@ mod tests {
         s.edit(serde_json::from_str(r#"{"op":"limits","gap_limit":900}"#).unwrap())
             .unwrap();
         assert_eq!((s.gap_limit, s.scan_batch), (900, 50));
-        s.edit(
-            serde_json::from_str(r#"{"op":"set_gas_payers","paths":["m/44'/60'/0'/0/1"]}"#)
-                .unwrap(),
-        )
-        .unwrap();
         s.edit(serde_json::from_str(r#"{"op":"set_gas_help","enabled":false}"#).unwrap())
             .unwrap();
         assert!(!s.gas_help);
-        assert_eq!(s.gas_payers, ["m/44'/60'/0'/0/1"]);
         assert!(Settings::from_json(r#"{"unknown":1}"#).is_err());
+    }
+
+    #[test]
+    fn gas_payers_are_chosen_for_one_network_and_one_account() {
+        let mut s = Settings::default();
+        let mut set = |chain: &str, slot: u32, paths: &[&str]| {
+            s.edit(Edit::SetGasPayers {
+                chain: chain.into(),
+                slot,
+                paths: paths.iter().map(|p| (*p).to_string()).collect(),
+            })
+            .unwrap();
+        };
+        set("eip155:137", 0, &["m/44'/60'/0'/1/3", "m/44'/60'/0'/0/0"]);
+        set("eip155:8453", 0, &["m/44'/60'/0'/1/4"]);
+        set("eip155:137", 1, &["m/44'/60'/1'/0/0"]);
+        set("eip155:8453", 0, &["m/44'/60'/0'/1/5"]);
+        let payers = |chain: u64, slot| s.payers(format!("eip155:{chain}").parse().unwrap(), slot);
+        assert_eq!(payers(137, 0), ["m/44'/60'/0'/1/3", "m/44'/60'/0'/0/0"]);
+        assert_eq!(payers(8453, 0), ["m/44'/60'/0'/1/5"]);
+        assert_eq!(payers(137, 1), ["m/44'/60'/1'/0/0"]);
+        assert!(payers(8453, 1).is_empty() && payers(1, 0).is_empty());
+        assert_eq!(Settings::from_json(&s.to_json().unwrap()).unwrap(), s);
     }
 
     #[test]

@@ -3,6 +3,50 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog, and the project follows Semantic Versioning.
 
+## [0.10.0] - 2026-12-31
+
+For Payroof 0.10 and later. The vault and accounts are kept.
+
+### Breaking
+
+- The gas payers under Advanced are chosen for one network and one account. Send settings of an
+  older version that name gas payers are reset; the deny and allow list is kept.
+- Library: `Settings::gas_payers` holds `GasPayer`s, `Edit::SetGasPayers` takes `chain` and
+  `slot`, `Open` has `slot`, `Problem::InsufficientFunds` has `gas`, `Problem::NotWorthFee` is
+  new, and `Feed` has `coin_holders`.
+
+### Fixed
+
+- **An amount that is typed is the amount that is sent.** Since 0.4.0 the apps handed the typed text
+  to the core as the smallest units: an amount with decimals could not be reviewed ("Could not
+  prepare this transfer"), and a whole one was reviewed as that many smallest units, 5 USDC as
+  0.000005. Max was right. The form now hands over exact units only.
+- **Sales in the coin pay the gas of token sales.** A payment address that held the network's
+  coin but not the token being sent was ignored: an account with USDC on some addresses and POL
+  on another said that nobody could pay the network fee. Such addresses now pay when the
+  account's own cannot.
+- A gas payer chosen for one network no longer stops sends on the others, or in other accounts.
+- Asking for more than can go for lack of gas no longer says "that's all this account holds". It
+  says how much can go now, and how much coin the rest needs.
+- When the chosen endpoint limits the rate or fails while a send is prepared, the network's next one
+  is used. Every other one was refused before.
+- A single call to a node that limits the rate waits and is repeated, like the reads of many
+  balances. Looking for payers with a shared provider key does not wait.
+- An account whose balance is not worth its fee says so, instead of "No USDC to send in this
+  account".
+- After a send, Advanced and the most that can be sent no longer show what was there before.
+- The advice in messages about missing gas is no longer cut off on a phone.
+- Settings the wallet cannot read no longer take the deny and allow list with them.
+- iOS: UI tests can run on a build with a bundle ID of its own.
+
+### Added
+
+- **Pick who pays the network fee among all addresses that hold the coin**, payment addresses
+  included, each with its balance. `Wallet::send_payers` lists them.
+- `LiveStoresUITests` replaces `LiveSendUITests`: shops with regular addresses and with deposit
+  contracts, sends with a chosen gas payer and collections, through the iPhone app on real
+  networks.
+
 ## [0.9.0] - 2026-12-30
 
 For Payroof 0.10 and later. The vault, accounts and settings of 0.8 are kept.

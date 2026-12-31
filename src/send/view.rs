@@ -93,6 +93,30 @@ pub struct View {
     pub summary: Summary,
 }
 
+/// An address that can pay gas for others.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Payer {
+    /// Derivation path of the address.
+    pub path: String,
+    /// The address.
+    pub address: String,
+    /// Whether it is one of the account's own addresses.
+    pub own: bool,
+    /// Atomic units of the network's coin held.
+    pub native: String,
+}
+
+impl Payer {
+    pub(super) fn of(found: &Found) -> Self {
+        Self {
+            path: found.path.clone(),
+            address: found.address.clone(),
+            own: found.own,
+            native: found.native.to_string(),
+        }
+    }
+}
+
 fn rows<'a>(
     found: &'a [Found],
     choices: &'a Choices,

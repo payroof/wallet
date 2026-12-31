@@ -16,6 +16,7 @@ struct Listed {
     rest: VecDeque<Candidate>,
     sorted: bool,
     pages: Arc<AtomicUsize>,
+    coin: Vec<Candidate>,
 }
 
 impl Feed for Listed {
@@ -27,6 +28,9 @@ impl Feed for Listed {
         let count = max.min(self.rest.len());
         let page: Vec<Candidate> = self.rest.drain(..count).collect();
         Box::pin(std::future::ready(Ok(page)))
+    }
+    fn coin_holders(&self, max: usize, _: &[String]) -> anyhow::Result<Vec<Candidate>> {
+        Ok(self.coin.iter().take(max).cloned().collect())
     }
 }
 
@@ -76,17 +80,32 @@ async fn engine(
     settings: Settings,
     list: AddressList,
 ) -> Engine {
+    engine_knowing(setup, asset, candidates, sorted, settings, list, Vec::new()).await
+}
+
+/// The same, over a feed that knows which addresses hold coin.
+async fn engine_knowing(
+    setup: &Setup,
+    asset: &str,
+    candidates: Vec<Candidate>,
+    sorted: bool,
+    settings: Settings,
+    list: AddressList,
+    coin: Vec<Candidate>,
+) -> Engine {
     Engine::open(Open {
         endpoint: setup.node.url(),
         chain: CHAIN.parse().unwrap(),
         asset: asset.parse().unwrap(),
         mode: Mode::Eip1559,
         development: true,
+        slot: 0,
         own: vec![own(0)],
         feed: Box::new(Listed {
             rest: candidates.into(),
             sorted,
             pages: setup.pages.clone(),
+            coin,
         }),
         settings,
         list,
@@ -222,11 +241,12 @@ async fn asking_for_more_than_the_account_holds_says_how_much_can_go() {
     )
     .await;
     match engine.plan(&amount("301")).await.unwrap() {
-        Planned::Problem(Problem::InsufficientFunds { held, needed }) => {
+        Planned::Problem(Problem::InsufficientFunds { held, needed, gas }) => {
             assert_eq!(
                 (held, needed),
                 (BigUint::from(300u32), BigUint::from(301u32))
             );
+            assert_eq!(gas, None);
         }
         _ => panic!("expected insufficient funds"),
     }
@@ -354,6 +374,122 @@ async fn the_cap_on_sources_bounds_one_plan_and_says_there_is_more() {
             .iter()
             .all(|s| s.amount == BigUint::from(100u32))
     );
+}
+
+/// No own address holds coin; payment addresses 0..3 hold only tokens and 3 only coin, as
+/// after three token sales and one in the coin.
+fn sold_for_the_coin() -> Setup {
+    let s = setup(3, |_| 100);
+    let mut chain = s.node.chain();
+    chain.native.clear();
+    chain.native.insert(payment(3).1, ETHER);
+    drop(chain);
+    s
+}
+
+#[tokio::test]
+async fn a_payment_in_the_coin_pays_the_gas_of_the_token_payments() {
+    for sorted in [true, false] {
+        let s = sold_for_the_coin();
+        let candidates = (0..4).map(|i| candidate(i, &[])).collect();
+        let list = AddressList::default();
+        let mut engine = engine(&s, &token_asset(), candidates, sorted, small_pages(), list).await;
+        for request in [amount("250"), everything()] {
+            let plan = plan_of(engine.plan(&request).await.unwrap());
+            assert_eq!(plan.gas_payers.len(), 1);
+            assert_eq!(plan.gas_payers[0].address, payment(3).1);
+            assert_eq!(plan.sources.len(), 3);
+            assert_eq!(plan.skipped, []);
+        }
+        // It is no source of the token, so it is not shown as one.
+        assert_eq!(engine.view(&Filter::default()).unwrap().rows.len(), 3);
+        assert_eq!(execute(&engine).await.failed, 0);
+        assert_eq!(s.node.chain().token[RECIPIENT], 300);
+    }
+}
+
+#[tokio::test]
+async fn the_known_holders_of_the_coin_pay_without_reading_every_address() {
+    let s = sold_for_the_coin();
+    let candidates = || (0..3).map(|i| candidate(i, &[])).collect::<Vec<_>>();
+    let capped = Settings {
+        max_sources: 2,
+        ..small_pages()
+    };
+    // The holder of the coin comes after the cap: only the feed can name it.
+    let list = AddressList::default();
+    let coin = vec![candidate(3, &[])];
+    let mut knowing =
+        engine_knowing(&s, &token_asset(), candidates(), true, capped, list, coin).await;
+    let plan = plan_of(knowing.plan(&amount("100")).await.unwrap());
+    assert_eq!(plan.gas_payers[0].address, payment(3).1);
+    // Once its coin is gone it cannot pay, and planning again says so.
+    s.node.chain().native.clear();
+    assert!(matches!(
+        knowing.plan(&amount("100")).await.unwrap(),
+        Planned::Problem(Problem::NoGasPayer { .. })
+    ));
+}
+
+#[tokio::test]
+async fn the_user_picks_a_payment_address_to_pay_the_gas() {
+    let s = sold_for_the_coin();
+    s.node.chain().native.insert(own(0).1, 10 * ETHER);
+    s.node.chain().native.insert(payment(4).1, 2 * ETHER);
+    let candidates = (0..3).map(|i| candidate(i, &[])).collect();
+    let coin = vec![candidate(4, &[]), candidate(3, &[])];
+    let list = AddressList::default();
+    let mut engine = engine_knowing(
+        &s,
+        &token_asset(),
+        candidates,
+        true,
+        small_pages(),
+        list,
+        coin,
+    )
+    .await;
+    let offered: Vec<String> = engine
+        .payers()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|p| p.address)
+        .collect();
+    assert_eq!(offered, [own(0).1, payment(4).1, payment(3).1]);
+    // Left to the wallet, the address with the most coin pays.
+    let plan = plan_of(engine.plan(&everything()).await.unwrap());
+    assert_eq!(plan.gas_payers[0].address, own(0).1);
+    let choose = |chain: &str, path: String| {
+        let mut settings = small_pages();
+        let edit = json!({"op": "set_gas_payers", "chain": chain, "slot": 0, "paths": [path]});
+        settings
+            .edit(serde_json::from_value(edit).unwrap())
+            .unwrap();
+        settings
+    };
+    engine.set_settings(choose(CHAIN, payment(3).0));
+    let plan = plan_of(engine.plan(&everything()).await.unwrap());
+    assert_eq!(plan.gas_payers.len(), 1);
+    assert_eq!(plan.gas_payers[0].address, payment(3).1);
+    // A choice for another network changes nothing here.
+    engine.set_settings(choose("eip155:1", payment(3).0));
+    let plan = plan_of(engine.plan(&everything()).await.unwrap());
+    assert_eq!(plan.gas_payers[0].address, own(0).1);
+}
+
+#[tokio::test]
+async fn a_flagged_payment_in_the_coin_pays_for_nobody() {
+    let s = sold_for_the_coin();
+    let mut candidates: Vec<Candidate> = (0..3).map(|i| candidate(i, &[])).collect();
+    candidates.push(candidate(3, &[BAD_PAYER]));
+    let mut list = AddressList::default();
+    list.set(BAD_PAYER, ListKind::Deny, "chargeback").unwrap();
+    let mut engine = engine(&s, &token_asset(), candidates, true, small_pages(), list).await;
+    assert!(matches!(
+        engine.plan(&everything()).await.unwrap(),
+        Planned::Problem(Problem::NoGasPayer { .. })
+    ));
 }
 
 #[tokio::test]

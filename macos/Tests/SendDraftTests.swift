@@ -57,6 +57,16 @@ final class SendDraftTests: XCTestCase {
     XCTAssertFalse(state.feeOutweighs("1000000000000000", amount: "3100000", asset: token))
   }
 
+  func testReviewAsksForAtomicUnitsOrEverything() {
+    XCTAssertEqual(draft(amount: "0.8").sendAmount, .atomic("800000000000000000"))
+    XCTAssertEqual(draft(asset: token, amount: "5").sendAmount, .atomic("5000000"))
+    for text in ["", "0", "1.2.3"] { XCTAssertNil(draft(amount: text).sendAmount) }
+    XCTAssertNil(draft(asset: token, amount: "0.0000001").sendAmount, "More decimals than it has")
+    let limit = SendLimit(slot: 0, asset: token.id, atomic: "5000000")
+    XCTAssertEqual(draft(asset: token, amount: "5", limit: limit).sendAmount, .everything)
+    XCTAssertNil(draft(asset: token, amount: "6", limit: limit).sendAmount)
+  }
+
   func testAmountChecks() {
     XCTAssertFalse(draft(amount: "").amountInvalid)
     XCTAssertTrue(draft(amount: "1.2.3").amountInvalid)

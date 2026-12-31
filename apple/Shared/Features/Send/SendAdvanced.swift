@@ -23,7 +23,8 @@ struct SendAdvanced: View {
       if let message = advanced.message { WalletNote(message, tone: .warning) }
       sources
       if let settings = advanced.settings {
-        gasPayers(settings)
+        // Every address pays for its own transfer of the coin.
+        if !asset.isNative { gasPayers(settings) }
         fees(settings)
         minimum(settings)
         limits(settings)
@@ -120,34 +121,50 @@ struct SendAdvanced: View {
 
   // MARK: Who pays
 
+  /// What can pay, and what was chosen but holds no coin any more, so it can be turned off.
+  private func payerRows(_ chosen: [String]) -> [SendPayer] {
+    advanced.payers
+      + chosen.filter { path in !advanced.payers.contains { $0.path == path } }
+      .map { SendPayer(path: $0, address: "", own: false, native: "0") }
+  }
+
   private func gasPayers(_ settings: SendSettings) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
+    let slot = model.currentAccount?.slot ?? 0
+    let chosen = settings.payers(chain: asset.chain, slot: slot)
+    return VStack(alignment: .leading, spacing: 8) {
       WalletEyebrow("Who pays the network fee")
       Text(
-        settings.gasPayers.isEmpty
-          ? "Chosen for you: an address of yours that holds \(coin?.symbol ?? "the coin"). Pick addresses to decide yourself."
-          : "Only the addresses below pay, in this order."
+        chosen.isEmpty
+          ? "Chosen for you: an address of yours that holds \(coin?.symbol ?? "the coin"), one a customer paid in it included. Pick addresses to decide yourself."
+          : "Only the addresses you turned on pay, in the order you chose them."
       )
       .font(.footnote).foregroundStyle(WalletTheme.muted)
       .fixedSize(horizontal: false, vertical: true)
-      ForEach(model.currentAccount?.orderedPaths ?? [], id: \.self) { path in
+      ForEach(payerRows(chosen)) { payer in
         Toggle(
           isOn: Binding(
-            get: { settings.gasPayers.contains(path) },
-            set: { on in
-              var paths = settings.gasPayers.filter { $0 != path }
-              if on { paths.append(path) }
-              advanced.edit(["op": .text("set_gas_payers"), "paths": .list(paths)])
-            })
+            get: { chosen.contains(payer.path) },
+            set: { advanced.setPayer(payer.path, pays: $0, chain: asset.chain, slot: slot) })
         ) {
           VStack(alignment: .leading, spacing: 1) {
-            Text(WalletText.addressName(path)).font(.callout)
-            if let coin, let held = model.state.cachedBalance(path: path, asset: coin.id) {
-              Text(model.state.assetAmount(held.atomic, asset: coin.id, rounding: .down))
-                .font(.caption).foregroundStyle(WalletTheme.muted)
-            }
+            Text(WalletText.addressName(payer.path)).font(.callout)
+            Text(
+              [
+                payer.address.isEmpty ? nil : WalletText.short(payer.address),
+                coin.map {
+                  ExactAmount.short(payer.native, decimals: $0.decimals) + " " + $0.symbol
+                },
+              ].compactMap { $0 }.joined(separator: " · ")
+            )
+            .font(.caption).foregroundStyle(WalletTheme.muted)
           }
         }
+        .accessibilityIdentifier("payer.\(payer.path)")
+      }
+      if payerRows(chosen).isEmpty, !advanced.loading {
+        WalletNote(
+          "No address of this account holds \(coin?.symbol ?? "the coin") on this network.",
+          tone: .warning)
       }
       Toggle(
         "Pay the fee for addresses that hold none",

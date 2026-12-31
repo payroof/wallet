@@ -67,9 +67,8 @@ enum WalletCommand: Sendable {
   case saveAsset(WalletAsset, replacing: AssetID?)
   case removeAsset(AssetID)
   case assetVisible(AssetID, Bool)
-  /// Plan a send: account slot, asset, recipient, amount (nil: everything), endpoint,
-  /// preferred address.
-  case plan(UInt32, AssetID, String, String?, String, String?)
+  /// Plan a send: account slot, asset, recipient, amount, endpoint, preferred address.
+  case plan(UInt32, AssetID, String, SendAmount, String, String?)
   /// The most the account can send of an asset, as Review would plan it: slot, asset,
   /// recipient (may be empty), endpoint, preferred path.
   case sendMaximum(UInt32, AssetID, String, String, String?)

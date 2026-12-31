@@ -377,16 +377,24 @@ with `xcrun xcresulttool export attachments`). Run it on a simulator after
 `./build-apple.sh ios-simulator`: `xcodebuild -project ios/PayroofWallet.xcodeproj -scheme
 PayroofWallet -sdk iphonesimulator -destination 'platform=iOS Simulator,name=<device>' test`.
 
-`LiveSendUITests` moves real funds: it sends everything a wallet holds of a network's coin and
-waits for the receipt. It is skipped unless told what to use. Take a throwaway wallet with a few
-cents, on a device after `./build-apple.sh ios-device`:
+`LiveStoresUITests` moves real funds. Its tests are the steps of a merchant's story on real
+networks: `testConnect` (a shop with regular addresses, then one with deposit contracts),
+`testPair` (let the shop's server in), `testSend` and `testCollect`. Each is skipped unless its
+variables are set; they are described at each step in the source. Take a throwaway wallet with a
+few cents, on a device after `./build-apple.sh ios-device` (or `ios-device-local` for a Payroof
+server on the Mac):
 
 ```sh
-TEST_RUNNER_LIVE_WORDS="$(cat words.txt)" TEST_RUNNER_LIVE_NETWORK=Base \
-TEST_RUNNER_LIVE_RECIPIENT=0x... xcodebuild -project ios/PayroofWallet.xcodeproj \
-  -scheme PayroofWallet -destination "id=<udid>" -allowProvisioningUpdates \
-  DEVELOPMENT_TEAM=<team> -only-testing:PayroofWalletUITests/LiveSendUITests test
+TEST_RUNNER_LIVE_WORDS="$(cat words.txt)" TEST_RUNNER_LIVE_ACCOUNT=0 \
+TEST_RUNNER_LIVE_NETWORK=Polygon TEST_RUNNER_LIVE_TOKEN=USDC TEST_RUNNER_LIVE_AMOUNT=max \
+TEST_RUNNER_LIVE_RECIPIENT=0x... TEST_RUNNER_LIVE_PAYER="m/44'/60'/0'/1/3" \
+xcodebuild -project ios/PayroofWallet.xcodeproj -scheme PayroofWallet \
+  -destination "id=<udid>" -allowProvisioningUpdates DEVELOPMENT_TEAM=<team> \
+  -only-testing:PayroofWalletUITests/LiveStoresUITests/testSend test
 ```
+
+`WALLET_BUNDLE_ID` names the app and its UI tests together, for a team that cannot sign
+`top.payroof.wallet`.
 
 macOS amount-conversion XCTest source lives in `macos/Tests`. The Xcode project includes a `PayroofWalletTests` target. Manually verify Keychain/biometrics, storage failures, background locking, camera behavior and transaction broadcasts on your target devices before distributing the application.
 

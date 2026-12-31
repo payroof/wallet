@@ -45,17 +45,14 @@ extension WalletWorker {
 
   /// Opens the core's session for this send unless it is open already. Anything the user
   /// chose on the sources lasts as long as the session.
-  func openSend(slot: UInt32, assetID: AssetID, endpoint: String) async throws -> WalletAsset {
+  private func openSend(slot: UInt32, assetID: AssetID, endpoint: String) async throws
+    -> WalletAsset
+  {
     let wallet = try unlockedWallet()
     guard let asset = snapshot.assets.first(where: { $0.id == assetID }),
       let network = snapshot.networks.first(where: { $0.id == asset.chain }),
       snapshot.projects.contains(where: { $0.slot == slot })
     else { throw CocoaError(.coderInvalidValue) }
-    // Never plan against an endpoint other than the one currently selected and shown.
-    guard snapshot.endpoint(for: asset.chain) == endpoint else {
-      throw WalletUserError(
-        "The \(network.name) endpoint changed. Check the details and review the transfer again.")
-    }
     let key = SendKey(slot: slot, asset: asset.id, endpoint: endpoint)
     if sendKey == key { return asset }
     // Look for who paid the payment addresses before screening them.
@@ -73,6 +70,36 @@ extension WalletWorker {
     }
     sendKey = key
     return asset
+  }
+
+  /// Opens the session on the endpoint selected and shown and does `work` with it. When that
+  /// endpoint does not answer now, or fails (a public one that limits the rate does), the next
+  /// one that serves the network takes over: the answer says which was used.
+  private func withSend<T: Sendable>(
+    slot: UInt32, assetID: AssetID, endpoint: String,
+    _ work: @escaping @Sendable (Wallet) throws -> T
+  ) async throws -> (T, WalletAsset, endpoint: String) {
+    let wallet = try unlockedWallet()
+    // Never start from an endpoint other than the one currently selected and shown.
+    guard snapshot.endpoint(for: assetID.chain) == endpoint else {
+      throw WalletUserError(
+        "The \(snapshot.networkName(assetID.chain)) endpoint changed. Check the details and review the transfer again."
+      )
+    }
+    var failure: (any Error)?
+    for url in candidates(assetID.chain) where await verify(chain: assetID.chain, url: url) {
+      do {
+        let asset = try await openSend(slot: slot, assetID: assetID, endpoint: url)
+        return (try await background { try work(wallet) }, asset, url)
+      } catch {
+        if error is WalletUserError || error is CancellationError { throw error }
+        failure = failure ?? error
+      }
+    }
+    throw failure
+      ?? WalletUserError(
+        "No endpoint of \(snapshot.networkName(assetID.chain)) answers now. Try again shortly, or add one in Networks & tokens."
+      )
   }
 
   /// A few bounded parts of the payer search of the account's payment addresses. What is
@@ -98,10 +125,11 @@ extension WalletWorker {
   }
 
   private func planJSON(
-    recipient: String, amount: String?, prefer: String?
+    recipient: String, amount: SendAmount, prefer: String?
   ) throws -> String {
-    try SendCoding.encode(
-      PlanRequest(to: recipient, amount: amount, all: amount == nil, prefer: prefer))
+    let exact: String? = if case .atomic(let units) = amount { units } else { nil }
+    return try SendCoding.encode(
+      PlanRequest(to: recipient, amount: exact, all: amount == .everything, prefer: prefer))
   }
 
   /// A plain sentence for a problem, with the amount that can be sent when there is one.
@@ -109,7 +137,7 @@ extension WalletWorker {
     -> WalletUserError
   {
     var limit: SendLimit?
-    if case .insufficientFunds(let held, _) = problem, AtomicText.compare(held, "0") == 1 {
+    if case .insufficientFunds(let held, _, _) = problem, AtomicText.compare(held, "0") == 1 {
       limit = SendLimit(slot: slot, asset: asset.id, atomic: held)
     }
     return WalletUserError(
@@ -123,9 +151,10 @@ extension WalletWorker {
     slot: UInt32, assetID: AssetID, recipient: String, endpoint: String, prefer: String?
   ) async throws -> Outcome {
     let wallet = try unlockedWallet()
-    let asset = try await openSend(slot: slot, assetID: assetID, endpoint: endpoint)
-    let request = try planJSON(recipient: recipient, amount: nil, prefer: prefer)
-    let json = try await background { try wallet.sendPlan(requestJson: request) }
+    let request = try planJSON(recipient: recipient, amount: .everything, prefer: prefer)
+    let (json, asset, _) = try await withSend(slot: slot, assetID: assetID, endpoint: endpoint) {
+      try $0.sendPlan(requestJson: request)
+    }
     switch try decode(SendPlanResponse.self, json) {
     case .problem(let problem): throw userError(problem, asset: asset, slot: slot)
     case .plan(let plan, let more, _):
@@ -135,33 +164,19 @@ extension WalletWorker {
     }
   }
 
-  /// Plans a send from the account for review: an exact amount, or everything when
-  /// `amount` is nil. Nothing is signed: the core keeps the plan until the user confirms
+  /// Plans a send from the account for review: an exact amount, or everything. Nothing is
+  /// signed: the core keeps the plan until the user confirms
   /// or cancels it.
   func plan(
-    slot: UInt32, assetID: AssetID, recipient: String, amount: String?, endpoint: String,
+    slot: UInt32, assetID: AssetID, recipient: String, amount: SendAmount, endpoint: String,
     prefer: String?
   ) async throws -> Outcome {
     clearPlan()
-    let wallet = try unlockedWallet()
-    // The selected endpoint plans. If it is down, the first other endpoint that serves
-    // this chain does. Execution and receipts use the one shown in the review.
-    var used = endpoint
-    var json: String
-    var asset: WalletAsset
     let request = try planJSON(recipient: recipient, amount: amount, prefer: prefer)
-    do {
-      asset = try await openSend(slot: slot, assetID: assetID, endpoint: endpoint)
-      json = try await background { try wallet.sendPlan(requestJson: request) }
-    } catch {
-      guard !(error is WalletUserError), !(await verify(chain: assetID.chain, url: endpoint)),
-        let backup = await firstReachable(
-          candidates(assetID.chain).dropFirst(), chain: assetID.chain)
-      else { throw error }
-      used = backup
-      asset = try await openSend(slot: slot, assetID: assetID, endpoint: backup)
-      json = try await background { try wallet.sendPlan(requestJson: request) }
-    }
+    // Execution and receipts use the endpoint that planned, which the review shows.
+    let (json, asset, used) = try await withSend(
+      slot: slot, assetID: assetID, endpoint: endpoint
+    ) { try $0.sendPlan(requestJson: request) }
     switch try decode(SendPlanResponse.self, json) {
     case .problem(let problem): throw userError(problem, asset: asset, slot: slot)
     case .plan(let plan, let more, let payerUnchecked):
@@ -358,10 +373,10 @@ extension WalletWorker {
   func loadSources(slot: UInt32, assetID: AssetID, endpoint: String, recipient: String)
     async throws
   {
-    let wallet = try unlockedWallet()
-    _ = try await openSend(slot: slot, assetID: assetID, endpoint: endpoint)
-    let request = try planJSON(recipient: recipient, amount: nil, prefer: nil)
-    _ = try await background { try wallet.sendPlan(requestJson: request) }
+    let request = try planJSON(recipient: recipient, amount: .everything, prefer: nil)
+    _ = try await withSend(slot: slot, assetID: assetID, endpoint: endpoint) {
+      try $0.sendPlan(requestJson: request)
+    }
   }
 
   func sendSources(_ filter: SendFilter) async throws -> SendSourcesView {
@@ -369,6 +384,13 @@ extension WalletWorker {
     let request = try SendCoding.encode(filter)
     return try SendCoding.decode(
       SendSourcesView.self, try await background { try wallet.sendSources(filterJson: request) })
+  }
+
+  /// The addresses that can pay gas for the others, payment addresses included.
+  func sendPayers() async throws -> [SendPayer] {
+    let wallet = try unlockedWallet()
+    return try SendCoding.decode(
+      [SendPayer].self, try await background { try wallet.sendPayers() })
   }
 
   /// Includes or excludes one source. Nil returns it to what screening decided.

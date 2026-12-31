@@ -2,6 +2,10 @@ name: PayroofWallet
 options:
   deploymentTarget:
     iOS: "18.0"
+settings:
+  base:
+    # One setting names the app and its UI tests, so that both can be renamed together.
+    WALLET_BUNDLE_ID: top.payroof.wallet
 targets:
   PayroofWallet:
     type: application
@@ -15,9 +19,9 @@ targets:
         excludes: ["*.a"]
     settings:
       base:
-        MARKETING_VERSION: 0.9.0
+        MARKETING_VERSION: 0.10.0
         CURRENT_PROJECT_VERSION: 10
-        PRODUCT_BUNDLE_IDENTIFIER: top.payroof.wallet
+        PRODUCT_BUNDLE_IDENTIFIER: $(WALLET_BUNDLE_ID)
         SWIFT_VERSION: "6.0"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: YES
@@ -49,7 +53,7 @@ targets:
       base:
         SWIFT_VERSION: "6.0"
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: top.payroof.wallet.uitests
+        PRODUCT_BUNDLE_IDENTIFIER: $(WALLET_BUNDLE_ID).uitests
         TEST_TARGET_NAME: PayroofWallet
 schemes:
   PayroofWallet:

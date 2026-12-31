@@ -27,6 +27,8 @@ use zeroize::Zeroizing;
 const TRANSFER_GAS: u32 = 21_000;
 /// The largest gas limit a step may be edited to.
 const MAX_GAS: u32 = 3_000_000;
+/// Payment addresses kept for the coin they hold, to pay gas for the others.
+const MAX_HELPERS: usize = 20;
 
 /// What a send session starts from.
 pub struct Open {
@@ -37,6 +39,8 @@ pub struct Open {
     pub asset: AssetId,
     pub mode: Mode,
     pub development: bool,
+    /// The account.
+    pub slot: u32,
     /// The account's own addresses, `(path, address)`.
     pub own: Vec<(String, String)>,
     /// The account's payment addresses.
@@ -126,6 +130,13 @@ struct Draft {
     capability: Capability,
 }
 
+#[derive(Default)]
+struct Helpers {
+    kept: Vec<Found>,
+    /// The ones the feed knows were read.
+    loaded: bool,
+}
+
 /// A send session.
 pub struct Engine {
     http: reqwest::Client,
@@ -138,6 +149,7 @@ pub struct Engine {
     settings: Settings,
     worth: Option<Worth>,
     screener: Screener,
+    slot: u32,
     own: Vec<(String, String)>,
     feed: Box<dyn Feed>,
     feed_done: bool,
@@ -145,6 +157,9 @@ pub struct Engine {
     empty_run: u32,
     payment_sources: usize,
     found: Vec<Found>,
+    /// Payment addresses that hold coin but nothing to send: a customer who paid in the coin
+    /// left the gas for the tokens of the others. Never sources, at most [`MAX_HELPERS`].
+    helpers: Helpers,
     own_loaded: bool,
     choices: Choices,
     /// The recipient the sources' gas was simulated for, and the sources it covers.
@@ -190,12 +205,14 @@ impl Engine {
             settings: open.settings,
             worth,
             screener,
+            slot: open.slot,
             own: open.own,
             feed: open.feed,
             feed_done: false,
             empty_run: 0,
             payment_sources: 0,
             found: Vec::new(),
+            helpers: Helpers::default(),
             own_loaded: false,
             choices: Choices::default(),
             simulated_for: None,
@@ -393,7 +410,84 @@ impl Engine {
             keep
         });
         self.payment_sources -= dropped;
+        let helpers = std::mem::take(&mut self.helpers.kept);
+        let addresses: Vec<&str> = helpers.iter().map(|h| h.address.as_str()).collect();
+        let balances = self.read_chunks(&addresses, 50).await?;
+        self.helpers.kept = helpers
+            .into_iter()
+            .zip(balances.into_iter().flatten())
+            .map(|(helper, (native, _))| Found { native, ..helper })
+            .collect();
+        self.trim_helpers();
         Ok(())
+    }
+
+    /// Keeps the helpers the user chose and those that hold the most coin, and none that is
+    /// a source.
+    fn trim_helpers(&mut self) {
+        let found = &self.found;
+        let chosen = self.settings.payers(self.chain, self.slot);
+        self.helpers
+            .kept
+            .retain(|h| h.native > BigUint::default() && !found.iter().any(|f| f.path == h.path));
+        self.helpers.kept.sort_by(|a, b| {
+            let first = |h: &Found| chosen.contains(&h.path);
+            first(b)
+                .cmp(&first(a))
+                .then_with(|| b.native.cmp(&a.native))
+        });
+        self.helpers.kept.truncate(MAX_HELPERS.max(chosen.len()));
+    }
+
+    /// The addresses that hold coin and may pay gas for others, the most coin first.
+    pub async fn payers(&mut self) -> anyhow::Result<Vec<view::Payer>> {
+        self.load_own().await?;
+        self.load_helpers().await?;
+        let mut payers: Vec<&Found> = self
+            .found
+            .iter()
+            .chain(&self.helpers.kept)
+            .filter(|f| f.native > BigUint::default() && f.may_pay())
+            .collect();
+        payers.sort_by(|a, b| b.native.cmp(&a.native));
+        Ok(payers.into_iter().map(view::Payer::of).collect())
+    }
+
+    /// Screens addresses that hold coin and keeps them as helpers.
+    async fn add_helpers(
+        &mut self,
+        holders: Vec<(Candidate, BigUint, BigUint, bool)>,
+    ) -> anyhow::Result<()> {
+        let fresh = holders
+            .into_iter()
+            .filter(|(c, native, ..)| {
+                *native > BigUint::default() && !self.helpers.kept.iter().any(|h| h.path == c.path)
+            })
+            .collect();
+        let admitted = self.admit(fresh).await?;
+        self.helpers.kept.extend(admitted);
+        self.trim_helpers();
+        Ok(())
+    }
+
+    /// Reads the payment addresses the feed knows to hold coin, once. `false` when that was
+    /// done before, or cannot help.
+    async fn load_helpers(&mut self) -> anyhow::Result<bool> {
+        if self.helpers.loaded || self.asset.contract().is_none() {
+            return Ok(false);
+        }
+        self.helpers.loaded = true;
+        let chosen = self.settings.payers(self.chain, self.slot);
+        let holders = self.feed.coin_holders(MAX_HELPERS, &chosen)?;
+        let addresses: Vec<&str> = holders.iter().map(|c| c.address.as_str()).collect();
+        let balances = self.read_chunks(&addresses, 50).await?;
+        let holders = holders
+            .into_iter()
+            .zip(balances.into_iter().flatten())
+            .map(|(candidate, (native, balance))| (candidate, native, balance, false))
+            .collect();
+        self.add_helpers(holders).await?;
+        Ok(!self.helpers.kept.is_empty())
     }
 
     /// Whether the sources read so far are enough for `want`.
@@ -442,12 +536,16 @@ impl Engine {
         };
         let minimum = self.settings.minimum(&self.asset)?;
         let sorted = self.feed.largest_first();
+        let token = self.asset.contract().is_some();
         let mut kept = Vec::new();
+        let mut helpers = Vec::new();
         for (candidate, (native, balance)) in page.into_iter().zip(balances) {
             let used = native > BigUint::default() || balance > BigUint::default();
             self.empty_run = if used { 0 } else { self.empty_run + 1 };
             if balance > BigUint::default() && balance >= minimum {
                 kept.push((candidate, native, balance, false));
+            } else if token && native > BigUint::default() {
+                helpers.push((candidate, native, balance, false));
             }
             if !sorted && self.empty_run >= self.settings.gap_limit {
                 // Addresses after the gap are not read: they were never going to matter.
@@ -458,6 +556,10 @@ impl Engine {
         self.payment_sources += kept.len();
         let admitted = self.admit(kept).await?;
         self.found.extend(admitted);
+        // Only the largest could be kept: the others are not worth screening.
+        helpers.sort_by(|a, b| b.1.cmp(&a.1));
+        helpers.truncate(MAX_HELPERS);
+        self.add_helpers(helpers).await?;
         Ok(true)
     }
 
@@ -528,6 +630,7 @@ impl Engine {
         let from = self
             .found
             .iter()
+            .chain(&self.helpers.kept)
             .filter(|f| f.native > BigUint::default())
             .max_by(|a, b| a.native.cmp(&b.native));
         let target = self.found.iter().find(|f| f.balance > BigUint::default());
@@ -570,6 +673,15 @@ impl Engine {
     /// The holders the planner works from.
     fn holders(&self) -> Vec<Holder> {
         let token = self.asset.contract().is_some();
+        let helpers = self.helpers.kept.iter().map(|h| Holder {
+            path: h.path.clone(),
+            address: h.address.clone(),
+            balance: BigUint::default(),
+            native: h.native.clone(),
+            gas: TRANSFER_GAS,
+            source: Err(Skip::BelowMinimum),
+            payer: h.may_pay(),
+        });
         self.found
             .iter()
             .map(|f| {
@@ -587,9 +699,10 @@ impl Engine {
                     native: f.native.clone(),
                     gas: f.gas.unwrap_or(if token { 100_000 } else { TRANSFER_GAS }),
                     source,
-                    payer: f.own || f.verdict.level == crate::screening::Level::Clean,
+                    payer: f.may_pay(),
                 }
             })
+            .chain(helpers)
             .collect()
     }
 
@@ -624,7 +737,7 @@ impl Engine {
         let data_fees = self.data_fees().await?;
         let network = self.chain.to_string();
         let asset_id = self.asset.to_string();
-        let payers = self.settings.gas_payers.clone();
+        let payers = self.settings.payers(self.chain, self.slot);
         let worth = self.worth.clone();
         let budget = self.settings.fee_budget()?;
         loop {
@@ -660,7 +773,13 @@ impl Engine {
                     permit: capability.permit,
                 };
             }
-            match plan::build(&input) {
+            let outcome = plan::build(&input);
+            // The account's own addresses pay first. When they cannot pay for everything, the
+            // payment addresses that hold coin do.
+            if self.settings.gas_help && outcome.lacks_gas(want) && self.load_helpers().await? {
+                continue;
+            }
+            match outcome {
                 Outcome::Plan(plan) => {
                     let more = request.all && !self.feed_done;
                     self.draft = Some(Draft {
@@ -672,7 +791,9 @@ impl Engine {
                     return Ok(Planned::Plan { plan, more });
                 }
                 Outcome::Problem(
-                    problem @ (Problem::InsufficientFunds { .. } | Problem::NoGasPayer { .. }),
+                    problem @ (Problem::InsufficientFunds { .. }
+                    | Problem::NoGasPayer { .. }
+                    | Problem::NotWorthFee { .. }),
                 ) => {
                     // More sources may still cover it.
                     if !self.pull().await? {
@@ -740,9 +861,8 @@ impl Engine {
             let payer = self
                 .found
                 .iter()
-                .find(|f| {
-                    f.path == *path && (f.own || f.verdict.level == crate::screening::Level::Clean)
-                })
+                .chain(&self.helpers.kept)
+                .find(|f| f.path == *path && f.may_pay())
                 .ok_or_else(|| anyhow::anyhow!("unknown gas payer"))?;
             let step = &plan.steps[index];
             anyhow::ensure!(
@@ -791,6 +911,7 @@ impl Engine {
             let held = self
                 .found
                 .iter()
+                .chain(&self.helpers.kept)
                 .find(|f| f.address == *payer)
                 .map_or_default(|f| f.native.clone());
             anyhow::ensure!(held >= owed, "that address cannot afford the gas");

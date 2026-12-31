@@ -66,7 +66,8 @@ impl Index {
                 let mut pages = Vec::new();
                 for side in ["fromAddress", "toAddress"] {
                     throttle.wait().await;
-                    let result = rpc::rpc(
+                    // A shared key runs into its limit often: the next source is asked instead.
+                    let result = rpc::rpc_once(
                         http,
                         url,
                         "alchemy_getAssetTransfers",

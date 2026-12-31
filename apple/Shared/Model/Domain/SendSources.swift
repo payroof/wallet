@@ -132,8 +132,29 @@ struct SendSettings: Codable, Sendable, Equatable {
   var maxFeePerGas: String?
   var maxTotalFee: String?
   var gasHelp: Bool
-  /// Derivation paths of the addresses that may pay gas, in order. Empty: automatic.
-  var gasPayers: [String]
+  /// The addresses the user chose to pay gas, in order, each for one network.
+  var gasPayers: [GasPayerChoice]
+
+  /// The paths chosen for an account on a network. Empty: the wallet chooses.
+  func payers(chain: ChainID, slot: UInt32) -> [String] {
+    gasPayers.filter { $0.chain == chain && $0.path.hasPrefix("m/44'/60'/\(slot)'/") }
+      .map(\.path)
+  }
+}
+
+struct GasPayerChoice: Codable, Sendable, Equatable {
+  var chain: ChainID
+  var path: String
+}
+
+/// An address that holds a network's coin and can pay gas for others.
+struct SendPayer: Decodable, Sendable, Equatable, Identifiable {
+  var path: String
+  var address: String
+  var own: Bool
+  /// Atomic units of the coin.
+  var native: String
+  var id: String { path }
 }
 
 /// An address on the user's own deny or allow list.

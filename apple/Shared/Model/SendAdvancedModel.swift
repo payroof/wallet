@@ -8,6 +8,7 @@ import Foundation
   private(set) var settings: SendSettings?
   private(set) var entries: [ScreeningEntry] = []
   private(set) var view: SendSourcesView?
+  private(set) var payers: [SendPayer] = []
   private(set) var filter = SendFilter()
   private(set) var loading = false
   /// A failure to show.
@@ -36,6 +37,7 @@ import Foundation
         try await worker.loadSources(
           slot: slot, assetID: asset, endpoint: endpoint, recipient: recipient)
         view = try await worker.sendSources(filter)
+        payers = try await worker.sendPayers()
       } catch {
         if !(error is CancellationError) { message = Self.failure }
       }
@@ -85,6 +87,16 @@ import Foundation
     }
   }
 
+  /// Adds an address to those that pay the network fee on this network, or takes it out.
+  func setPayer(_ path: String, pays: Bool, chain: ChainID, slot: UInt32) {
+    var paths = (settings?.payers(chain: chain, slot: slot) ?? []).filter { $0 != path }
+    if pays { paths.append(path) }
+    edit([
+      "op": .text("set_gas_payers"), "chain": .text(chain.rawValue), "slot": .number(Int(slot)),
+      "paths": .list(paths),
+    ])
+  }
+
   func edit(_ change: [String: SendEditValue]) {
     Task {
       do { settings = try await worker.sendEdit(change) } catch {
@@ -113,6 +125,7 @@ import Foundation
   func close() {
     work?.cancel()
     view = nil
+    payers = []
     message = nil
   }
 }

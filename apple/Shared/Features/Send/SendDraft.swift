@@ -63,6 +63,12 @@ struct SendDraft {
     guard let asset else { return nil }
     return try? ExactAmount.atomic(cleanAmount, decimals: asset.decimals)
   }
+  /// What Review asks for. The maximum is planned as "everything": the core takes whatever
+  /// it can hold. Nil while the amount can't be sent.
+  var sendAmount: SendAmount? {
+    guard amountValid, let atomicAmount else { return nil }
+    return atomicAmount == limit?.atomic ? .everything : .atomic(atomicAmount)
+  }
   /// More than the account holds, or not an amount of this token (a second point, more
   /// decimals than it has): the digits turn red. A zero, or a point still being typed,
   /// is incomplete, not wrong.

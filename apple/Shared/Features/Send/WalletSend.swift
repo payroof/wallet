@@ -119,6 +119,9 @@ struct WalletSend: View {
       amount = ""
       recipient = ""
       recentPick = nil
+      // What was read before it went out is not there any more.
+      model.sendLimit = nil
+      closeAdvanced()
       flights += 1
     }
     .onChange(of: model.account) { _, _ in
@@ -529,19 +532,11 @@ struct WalletSend: View {
 
   private var reviewButton: some View {
     WalletAction(title: "Review", icon: "paperplane", busy: preparing) {
+      guard let account, let assetID, let amount = draft.sendAmount else { return }
       preparing = true
       // A new transfer: the last one's status card makes way.
       model.submission = nil
-      if let account {
-        if let assetID {
-          // The maximum is planned as "everything": the core takes whatever it can hold.
-          let everything = limit != nil && atomicAmount == limit?.atomic
-          model.run(
-            .plan(
-              account.slot, assetID, draft.cleanRecipient, everything ? nil : draft.cleanAmount,
-              endpoint, prefer))
-        }
-      }
+      model.run(.plan(account.slot, assetID, draft.cleanRecipient, amount, endpoint, prefer))
     }
     .disabled(!model.canRun(.send) || !draft.valid).keyboardShortcut(.defaultAction)
   }
