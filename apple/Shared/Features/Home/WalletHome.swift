@@ -65,24 +65,11 @@ struct WalletHome: View {
     // In the window's title bar (macOS) or navigation bar (iOS), not on the page.
     .toolbar {
       #if os(iOS)
-        // Lock opposite Refresh: the roof's hatch closes behind you.
-        ToolbarItem(placement: .topBarLeading) {
-          Button {
-            WalletHaptics.tap()
-            model.lock()
-          } label: {
-            RoofIcon(.lock, size: 21, weight: 1.8).foregroundStyle(WalletTheme.accent)
-              .frame(width: 30, height: 30)
-          }
-          .accessibilityLabel("Lock")
-          .accessibilityHint("Hides your wallet until you unlock it again")
-        }
+        // The accounts are the page itself, so Lock has the corner.
+        ToolbarItem(placement: .topBarLeading) { WalletLockButton() }
         ToolbarItem(placement: .principal) { PayroofWordmark(size: 15) }
       #endif
-      WalletRefreshToolbarItem(
-        refreshing: refreshing, enabled: canRefresh,
-        label: refreshing ? model.refreshStep?.text ?? "Refresh" : "Refresh",
-        help: "Read balances and activity for this account", action: refresh)
+      WalletHeaderAction { WalletRefreshButton() }
     }
     .walletDismissOnLock {
       detailGroup = nil
@@ -230,7 +217,11 @@ struct WalletHome: View {
         }
       }
     } else {
-      WalletEmptyState(icon: "tray", title: "No activity yet").frame(maxHeight: .infinity)
+      WalletEmptyState(
+        icon: "tray", title: "No activity yet",
+        detail: model.state.emptyActivity(slot: account?.slot)
+      )
+      .frame(maxHeight: .infinity)
     }
   }
 }

@@ -107,8 +107,8 @@ Manual UI steps (Anvil and a Payroof server must already be running. Creating a 
     that address using the local Anvil funding workflow. **Wallet → Refresh**
    queries Anvil for the selected Project. Discovery itself does not fund it.
 7. In **Send**, pick **TEST ETH · Anvil** in the two pills at the top, enter an amount (or
-   tap Max) and a recipient, review the fee and the number of transfers (**Advanced** lists
-   the addresses it draws on), then explicitly
+   tap Max) and a recipient, review the fee and the number of transfers (**Send options**, in the
+   header, lists the addresses it draws on), then explicitly
    **Confirm & sign locally**. Its receipt is followed. Activity → Refresh reads incoming transfers.
    ERC-20s are added in **Networks & tokens → Add token** from their contract, or with the
    **+** beside a network's power button, which opens Add token on that network. Add token
@@ -147,6 +147,24 @@ Focused host-policy tests use Xcode's compiler (not a separately installed Swift
 `xcrun swiftc -D DEBUG apple/Shared/Platform/LocalDevelopment.swift apple/Shared/Platform/VaultStorage.swift tests/local-development/main.swift -o target/local-host-policy`.
 The standalone harness stubs native capability, never opens production storage,
 and supports `defaults`, `reject`, and `isolated` test cases.
+
+## Headers
+
+Every screen's header follows one rule: **who** in the leading corner, **what** in the middle, the
+screen's **one action** in the trailing corner. No corner is empty and nothing moves between states.
+
+| Screen | Leading | Middle | Trailing |
+| --- | --- | --- | --- |
+| Wallet | Lock (the accounts are the page) | Payroof | Refresh |
+| Send | Account | Network | Send options |
+| Receive | Account | Address | New address |
+| Activity | Account | Activity | Filter |
+| Settings | Account | Settings | Lock |
+| A Settings page | Back | Its name | Security: Lock. Networks: Add. Project: Account |
+
+The account is its color and initial (`WalletHeaderAccount`) and opens the list of accounts. On iOS
+every page but Settings is read again by pulling it down; on macOS, where nothing pulls, Refresh
+stands beside the action, and Lock is in the sidebar.
 
 ## Appearance and layout
 

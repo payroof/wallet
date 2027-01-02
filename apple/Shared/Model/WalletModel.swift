@@ -474,7 +474,7 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
   func send() {
     guard canRun(.send), let plan = state.plan else { return }
     let slot = WalletWorker.slot(ofPath: plan.steps.first?.payerPath ?? "") ?? account
-    let more = state.planMore || state.sweep?.preview.more == true
+    let more = state.planMore || state.sweep?.preview.leavesSome == true
     let collecting = plan.isSweep
     running.insert(.send)
     feedback = nil
@@ -618,6 +618,16 @@ enum WalletLoadState: Equatable { case loading, ready, failed }
   }
 
   // MARK: Locking
+
+  /// Face ID or Touch ID is asked for by itself when the wallet is opened, or opened again:
+  /// not when it locks under the user's eyes, nor right after they locked it.
+  private(set) var deviceUnlockDue = true
+  func askedDevice() { deviceUnlockDue = false }
+  func wentToBackground() { deviceUnlockDue = true }
+  func lockByHand() {
+    deviceUnlockDue = false
+    lock()
+  }
 
   func lock() {
     // Loading an encrypted vault never unlocks it. Do not discard its load

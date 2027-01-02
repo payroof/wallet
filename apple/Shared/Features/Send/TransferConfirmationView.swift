@@ -173,8 +173,8 @@ struct TransferConfirmationView: View {
   private func heldBackNote(_ plan: SendPlan) -> WalletNote {
     WalletNote(
       plan.heldBack == 1
-        ? "1 address was left out because it looks risky. You can review it under Advanced."
-        : "\(plan.heldBack) addresses were left out because they look risky. You can review them under Advanced.",
+        ? "1 address was left out because it looks risky. You can review it in Send options."
+        : "\(plan.heldBack) addresses were left out because they look risky. You can review them in Send options.",
       tone: .warning, icon: "exclamationmark.shield")
   }
 

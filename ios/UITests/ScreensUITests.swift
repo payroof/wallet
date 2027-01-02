@@ -28,6 +28,10 @@ final class ScreensUITests: XCTestCase {
     }
     let card = element("card.0")
     XCTAssertTrue(card.waitForExistence(timeout: 60), "Wallet home did not appear")
+    if app.buttons["Not now"].waitForExistence(timeout: 2) {
+      shot("device-unlock-offer")
+      app.buttons["Not now"].tap()
+    }
     shot("home")
 
     // The card turns over and back.
@@ -122,6 +126,78 @@ final class ScreensUITests: XCTestCase {
     app.buttons["tab.Wallet"].tap()
     pause(1)
     shot("home-again")
+  }
+
+  /// Every header has who, what and one action; the send options fold and explain themselves.
+  func testHeadersAndSendOptions() throws {
+    app.launch()
+    XCTAssertTrue(app.buttons["8"].waitForExistence(timeout: 30), "Open a wallet first")
+    enterPIN()
+    XCTAssertTrue(element("card.0").waitForExistence(timeout: 60), "Wallet home did not appear")
+    if app.buttons["Not now"].waitForExistence(timeout: 2) {
+      shot("offer")
+      app.buttons["Not now"].tap()
+    }
+    let account = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Account: '"))
+      .firstMatch
+    for (tab, action) in [
+      ("Receive", "New address"), ("Activity", "Filter"), ("Settings", "Lock"),
+    ] {
+      app.buttons["tab." + tab].tap()
+      XCTAssertTrue(account.waitForExistence(timeout: 10), "\(tab) doesn't say whose it is")
+      XCTAssertTrue(app.buttons[action].exists, "\(tab) has no \(action)")
+      pause(1)
+      shot("header-" + tab)
+    }
+    for (page, action) in [
+      ("Security", "Lock"), ("Networks & tokens", "Add a network or token"),
+      ("Project", "Account"),
+    ] {
+      app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", page)).firstMatch.tap()
+      XCTAssertTrue(app.buttons["All settings"].waitForExistence(timeout: 10))
+      XCTAssertTrue(
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", action)).firstMatch.exists,
+        "\(page) has no \(action)")
+      pause(1)
+      shot("header-" + page.prefix(4))
+      app.buttons["All settings"].tap()
+    }
+    app.buttons["tab.Send"].tap()
+    XCTAssertTrue(account.waitForExistence(timeout: 10))
+    pause(1)
+    shot("header-Send")
+    app.buttons["Send options"].tap()
+    XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 10))
+    pause(8)
+    shot("options")
+    for section in ["Addresses", "Network fee", "Limits", "Screening", "Large accounts"]
+    where app.buttons[section].exists {
+      app.buttons[section].tap()
+      pause(1)
+      shot("options-" + section.prefix(5))
+    }
+    // A limit is kept without a Return key, and one does not take the other away.
+    app.buttons["Limits"].tap()
+    for (label, value) in [("Highest fee per gas", "900"), ("Most to spend on fees", "7")] {
+      let field = app.textFields[label]
+      XCTAssertTrue(field.waitForExistence(timeout: 5), label)
+      field.tap()
+      field.typeText(value)
+      pause(1.5)
+    }
+    shot("options-limits-set")
+    app.buttons["Done"].tap()
+    app.buttons["Send options"].tap()
+    let limits = app.buttons["Limits"]
+    XCTAssertTrue(limits.waitForExistence(timeout: 10))
+    limits.tap()
+    XCTAssertTrue(app.textFields["Highest fee per gas"].waitForExistence(timeout: 5))
+    XCTAssertEqual(app.textFields["Highest fee per gas"].value as? String, "900")
+    XCTAssertEqual(app.textFields["Most to spend on fees"].value as? String, "7")
+    app.buttons["Reset"].tap()
+    pause(1)
+    XCTAssertEqual(app.textFields["Highest fee per gas"].value as? String, "None")
+    app.buttons["Done"].tap()
   }
 
   private var recipient: XCUIElement {

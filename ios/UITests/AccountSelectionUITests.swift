@@ -66,6 +66,7 @@ final class AccountSelectionUITests: XCTestCase {
   private func enterPIN() {
     XCTAssertTrue(app.buttons["8"].waitForExistence(timeout: 10))
     for digit in pin { app.buttons[String(digit)].tap() }
+    if app.buttons["Not now"].waitForExistence(timeout: 3) { app.buttons["Not now"].tap() }
   }
 
   private func createAccount(_ name: String, after card: String) {

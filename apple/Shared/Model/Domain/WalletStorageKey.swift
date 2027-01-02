@@ -13,6 +13,8 @@ enum WalletStorageKey: String {
   case lightsOut = "wallet.scenery.lightsOut"
   case haptics = "wallet.haptics"
   case autoLock = "wallet.autoLock"
+  /// Face ID or Touch ID was offered once.
+  case deviceUnlockOffered = "wallet.deviceUnlock.offered"
   /// The slot of the account the wallet works on.
   case account = "wallet.account"
 }

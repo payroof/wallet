@@ -27,6 +27,7 @@ struct WalletReceive: View {
     .defaultScrollAnchor(.center, for: .alignment)
     .walletPageBackground()
     .toolbar {
+      WalletHeaderAccount()
       WalletHeaderTitle {
         Button {
           choosing = true

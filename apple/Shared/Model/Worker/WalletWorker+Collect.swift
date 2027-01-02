@@ -67,6 +67,7 @@ extension WalletWorker {
       snapshot.sweepRefusal = SweepRefusal(
         selection: selection,
         message: problem.message(native: snapshot.nativeAsset(selection.chain)),
+        fund: problem.code == "insufficient_gas" ? project.merchant : nil,
         excluded: response.excluded ?? [])
     } else {
       throw CocoaError(.coderInvalidValue)
@@ -91,7 +92,7 @@ extension SweepProblem {
       "The contract on this network doesn't match the one this wallet knows. Nothing is signed."
     case "nothing_to_collect": "Nothing to collect."
     case "insufficient_gas":
-      "The account's first address needs \(coin(missing)) more to pay the network fee."
+      "The account's first address needs \(coin(missing)) more to pay the network fee. Add it to the address below."
     case "fee_above_cap": "The network fee is above your fee cap."
     case "fee_budget": "The network fee is above your fee budget."
     default: "Collecting isn't possible right now."

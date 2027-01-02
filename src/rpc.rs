@@ -34,6 +34,54 @@ pub async fn rpc(
     result(&read(http, endpoint, &request(1, method, &params)).await?)
 }
 
+/// What the node has of a transaction (`eth_getTransactionReceipt`,
+/// `eth_getTransactionByHash`), null when it has nothing. Some public nodes answer for a hash
+/// they do not know with an error, and with the status 403 (`PublicNode` asks for a token for its
+/// archive): that says no more than null does.
+pub async fn look_up(
+    http: &reqwest::Client,
+    endpoint: &str,
+    method: &str,
+    hash: &str,
+) -> anyhow::Result<Value> {
+    let response = post(http, endpoint, &request(1, method, &json!([hash]))).await?;
+    let status = response.status();
+    let refused = status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS;
+    match crate::http::bounded_json(response).await {
+        Ok(answer) if answer["error"].is_object() && (refused || status.is_success()) => {
+            Ok(Value::Null)
+        }
+        answer if status.is_success() => result(&answer?),
+        _ => anyhow::bail!("the node answered {status}"),
+    }
+}
+
+/// Whether a node that refuses a signed transaction does so because it has it already.
+fn already_known(error: &Value) -> bool {
+    let message = error["message"].as_str().unwrap_or_default();
+    let message = message.to_ascii_lowercase();
+    // "unknown transaction type" is a refusal.
+    message.starts_with("known transaction")
+        || ["already known", "already imported", "already exists"]
+            .iter()
+            .any(|known| message.contains(known))
+}
+
+/// Broadcasts a signed transaction. `None` when the node has it already: that is no refusal,
+/// however little it says of a transaction that is not mined.
+pub async fn broadcast(
+    http: &reqwest::Client,
+    endpoint: &str,
+    raw: &str,
+) -> anyhow::Result<Option<Value>> {
+    let body = request(1, "eth_sendRawTransaction", &json!([raw]));
+    let answer = read(http, endpoint, &body).await?;
+    if already_known(&answer["error"]) {
+        return Ok(None);
+    }
+    result(&answer).map(Some)
+}
+
 /// One call without patience: for what is not worth waiting for when the node limits the rate.
 pub async fn rpc_once(
     http: &reqwest::Client,
@@ -69,9 +117,24 @@ fn result(answer: &Value) -> anyhow::Result<Value> {
         .clone())
 }
 
-/// Posts a read. While the node answers 429, the read is repeated after the time it asks
-/// for in `Retry-After`, or after growing pauses; then the 429 is the error.
+/// Posts a read and takes its answer.
 async fn read(http: &reqwest::Client, endpoint: &str, body: &Value) -> anyhow::Result<Value> {
+    crate::http::bounded_json(accepted(post(http, endpoint, body).await?)?).await
+}
+
+fn accepted(response: reqwest::Response) -> anyhow::Result<reqwest::Response> {
+    Ok(response
+        .error_for_status()
+        .map_err(reqwest::Error::without_url)?)
+}
+
+/// Posts a read. While the node answers 429, the read is repeated after the time it asks
+/// for in `Retry-After`, or after growing pauses; then the 429 is the answer.
+async fn post(
+    http: &reqwest::Client,
+    endpoint: &str,
+    body: &Value,
+) -> anyhow::Result<reqwest::Response> {
     let mut pauses = BACKOFF.iter();
     loop {
         let response = http
@@ -91,10 +154,7 @@ async fn read(http: &reqwest::Client, endpoint: &str, body: &Value) -> anyhow::R
             tokio::time::sleep(Duration::from_secs(seconds)).await;
             continue;
         }
-        let response = response
-            .error_for_status()
-            .map_err(reqwest::Error::without_url)?;
-        return crate::http::bounded_json(response).await;
+        return Ok(response);
     }
 }
 
@@ -338,6 +398,57 @@ mod tests {
         assert!(asked.iter().all(|body| *body == asked[0]));
         drop(asked);
         server.finish();
+    }
+
+    #[tokio::test]
+    async fn an_error_for_an_unknown_transaction_is_no_transaction() {
+        let http = crate::http::client().unwrap();
+        for (status, answer, expected) in [
+            (
+                403,
+                json!({"error": {"code": -32602, "message": "Archive"}}),
+                Some(Value::Null),
+            ),
+            (
+                200,
+                json!({"error": {"code": -32000, "message": "x"}}),
+                Some(Value::Null),
+            ),
+            (200, json!({"result": null}), Some(Value::Null)),
+            (
+                200,
+                json!({"result": {"status": "0x1"}}),
+                Some(json!({"status": "0x1"})),
+            ),
+            (403, json!({"message": "no access"}), None),
+            (
+                502,
+                json!({"error": {"code": 1, "message": "gateway"}}),
+                None,
+            ),
+        ] {
+            let server = Server::start(Arc::new(move |_, _| (status, answer.clone())));
+            let found = look_up(&http, &server.base, "eth_getTransactionReceipt", "0x1").await;
+            assert_eq!(found.ok(), expected, "{status}");
+            server.finish();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_node_that_has_the_transaction_already_did_not_refuse_it() {
+        let http = crate::http::client().unwrap();
+        for (message, known) in [
+            ("already known", true),
+            ("AlreadyKnown: already exists", true),
+            ("unknown transaction type", false),
+            ("nonce too low", false),
+        ] {
+            let answer = json!({"error": {"code": -32000, "message": message}});
+            let server = Server::start(Arc::new(move |_, _| (200, answer.clone())));
+            let sent = broadcast(&http, &server.base, "0x02").await;
+            assert_eq!(sent.is_ok_and(|hash| hash.is_none()), known, "{message}");
+            server.finish();
+        }
     }
 
     #[tokio::test]

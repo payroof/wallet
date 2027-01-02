@@ -1,20 +1,20 @@
 import SwiftUI
 
-/// An action in the header's trailing corner, opposite the title. On macOS 26 and later,
-/// toolbar items follow the leading ones unless a flexible space pushes them to the
-/// window's trailing edge.
+/// What a screen does, in the header's trailing corner, opposite who it is for. On macOS 26
+/// and later, toolbar items follow the leading ones unless a flexible space pushes them to
+/// the window's trailing edge.
 struct WalletHeaderAction<Content: View>: ToolbarContent {
   @ViewBuilder let content: Content
   var body: some ToolbarContent {
     #if os(macOS)
       if #available(macOS 26, *) {
         ToolbarSpacer(.flexible)
-        ToolbarItem { content }
+        ToolbarItemGroup { content }
       } else {
-        ToolbarItem { content }
+        ToolbarItemGroup { content }
       }
     #else
-      ToolbarItem(placement: .topBarTrailing) { content }
+      ToolbarItemGroup(placement: .topBarTrailing) { content }
     #endif
   }
 }

@@ -28,6 +28,10 @@ final class SheetsUITests: XCTestCase {
       enterPIN()
     }
     XCTAssertTrue(element("card.0").waitForExistence(timeout: 60), "Wallet home did not appear")
+    if app.buttons["Not now"].waitForExistence(timeout: 2) {
+      shot("device-unlock-offer")
+      app.buttons["Not now"].tap()
+    }
     shot("home")
 
     // Edit account, from the sign's brush.

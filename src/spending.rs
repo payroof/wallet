@@ -208,15 +208,13 @@ pub async fn send_raw(
     endpoint: &str,
     raw: &[u8],
 ) -> anyhow::Result<String> {
-    let result = rpc(
-        http,
-        endpoint,
-        "eth_sendRawTransaction",
-        json!([hex_data(raw)]),
-    )
-    .await?;
-    let hash = parse_tx_hash(&result)?;
-    anyhow::ensure!(hash == transaction_hash(raw), "unexpected transaction hash");
+    let hash = transaction_hash(raw);
+    if let Some(answer) = crate::rpc::broadcast(http, endpoint, &hex_data(raw)).await? {
+        anyhow::ensure!(
+            parse_tx_hash(&answer)? == hash,
+            "unexpected transaction hash"
+        );
+    }
     Ok(hash)
 }
 
@@ -226,13 +224,8 @@ pub async fn receipt_status(
     endpoint: &str,
     transaction: &str,
 ) -> anyhow::Result<Option<bool>> {
-    let r = rpc(
-        http,
-        endpoint,
-        "eth_getTransactionReceipt",
-        json!([transaction]),
-    )
-    .await?;
+    let method = "eth_getTransactionReceipt";
+    let r = crate::rpc::look_up(http, endpoint, method, transaction).await?;
     if r.is_null() {
         return Ok(None);
     }

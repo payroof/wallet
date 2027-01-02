@@ -89,7 +89,7 @@ final class LiveStoresUITests: XCTestCase {
     pick("Network: ", network)
     pick("Token: ", token)
     if ["LIVE_PAYER", "LIVE_LEAVE_OUT", "LIVE_ANY_FEE"].contains(where: { optional($0) != nil }) {
-      advanced()
+      chooseOptions()
     }
     if sent == "max" {
       let maximum = app.buttons.matching(
@@ -151,31 +151,29 @@ final class LiveStoresUITests: XCTestCase {
 
   // MARK: Parts of the steps
 
-  private func advanced() {
-    let disclosure = button(beginning: "Advanced")
-    reach(disclosure)
-    disclosure.tap()
+  private func chooseOptions() {
+    app.buttons["Send options"].tap()
+    wait(180, "the addresses are read") {
+      !app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Reading'")).firstMatch.exists
+    }
+    shot("options")
     if let path = optional("LIVE_PAYER") {
+      app.buttons["Network fee"].tap()
       let payer = app.switches["payer.\(path)"]
-      wait(180, "the addresses are read") { !app.staticTexts["Reading your addresses…"].exists }
       reach(payer)
       if payer.value as? String != "1" { flip(payer) }
       wait(10, "the payer is chosen") { payer.value as? String == "1" }
       shot("payer")
     }
     if let address = optional("LIVE_LEAVE_OUT") {
-      let search = app.textFields["Search an address"]
-      reach(search, up: false)
-      search.tap()
-      search.typeText(address)
-      let row = app.switches.matching(NSPredicate(format: "NOT identifier BEGINSWITH 'payer.'"))
-        .firstMatch
-      XCTAssertTrue(row.waitForExistence(timeout: 30))
-      flip(row)
+      app.buttons["Addresses"].tap()
+      let row = app.switches["source.\(address.lowercased())"]
+      reach(row)
+      row.tap()
       shot("left-out")
     }
     if optional("LIVE_ANY_FEE") != nil {
-      // The first stepper is the largest share a fee may take.
+      app.buttons["Limits"].tap()
       let increment = app.buttons.matching(
         NSPredicate(format: "label ENDSWITH 'Increment'")
       ).firstMatch
@@ -184,6 +182,7 @@ final class LiveStoresUITests: XCTestCase {
       XCTAssertFalse(increment.isEnabled, "The share is not at its most")
       shot("any-fee")
     }
+    app.buttons["Done"].tap()
   }
 
   private func confirm(_ done: String?) {
@@ -274,6 +273,7 @@ final class LiveStoresUITests: XCTestCase {
     XCTAssertTrue(app.buttons["8"].waitForExistence(timeout: 30))
     for digit in pin { app.buttons[String(digit)].tap() }
     XCTAssertTrue(element("card.0").waitForExistence(timeout: 60), "Wallet home did not appear")
+    if app.buttons["Not now"].waitForExistence(timeout: 2) { app.buttons["Not now"].tap() }
   }
 
   // MARK: Helpers

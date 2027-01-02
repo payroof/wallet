@@ -3,6 +3,50 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog, and the project follows Semantic Versioning.
 
+## [0.11.0] - 2027-01-02
+
+For Payroof 0.10 and later. The vault, accounts and settings are kept.
+
+### Added
+
+- **Collecting goes as far as the gas does.** When the first address can't pay the network fee of
+  every deposit, the largest ones it can pay for are collected, and the review says how much coin the
+  rest needs. Until now nothing could be collected.
+- A refusal for lack of gas shows the address to add coin to, ready to copy.
+- An account with a project says where its customers' payments are when Activity is empty.
+
+- **Face ID and Touch ID** are offered once after setup, and asked for by themselves when the app is
+  opened. They were a choice in Security that had to be found, and a button on the unlock screen.
+  After Lock is pressed, or when the wallet locks while it is on screen, nothing pops up.
+- The account is in the header of Send, Receive, Activity and Settings, and can be changed there.
+  Send did not say whose money it was.
+
+### Changed
+
+- **Send options** replace Advanced, which lay under the amount. They are a sheet behind the sliders in
+  Send's header: folded sections that say what is chosen now, explanations behind an "i", filters only
+  when there are many addresses, and Reset.
+- Every header follows one rule: who in the leading corner, what in the middle, the screen's one action
+  in the trailing corner. On iOS, Send is read again by pulling it down; adding networks and tokens and
+  Lock are in the headers of their pages.
+- Library: `send::settings::Edit::Reset` is new.
+- Library: `payments::sweep::Preview` has `missing_gas`, `Left` has `NoGas`, and
+  `Problem::InsufficientGas` means that not even one address can be collected. `rpc::look_up` and
+  `rpc::broadcast` are new.
+
+### Fixed
+
+- A collection right after another one no longer finds "nothing to collect" when more than 200
+  deposits wait and the balances were not read again in between.
+- **Sending on public nodes that refuse to look for unknown transactions** (PublicNode, the default on
+  Polygon, Base and Arbitrum, answers 403) is no longer interrupted, and the status of a transfer that
+  waits for a block can be read there.
+- The fee limits and the smallest balance to move can be set on an iPhone, whose number pad has no
+  Return, and setting one fee limit no longer clears the other.
+- An address in Activity is not cut short beside a long amount.
+- A node that answers "already known" to a transaction has taken it. It counted as a refusal, so a
+  transfer that waited long could be reported as not sent.
+
 ## [0.10.0] - 2026-12-31
 
 For Payroof 0.10 and later. The vault and accounts are kept.

@@ -16,6 +16,7 @@ import SwiftUI
         .background(KeyboardDismissal())
         .onChange(of: phase) { _, value in
           if value == .active { model.returnedToApp() } else { model.leftApp() }
+          if value == .background { model.wentToBackground() }
         }
         // The app switcher's snapshot never shows the unlocked wallet.
         .overlay {

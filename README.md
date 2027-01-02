@@ -22,7 +22,7 @@
 | | |
 | --- | --- |
 | **Self-custody** | Recovery words, accounts and addresses are derived and stored on your device, in an Argon2id and XChaCha20-Poly1305 vault. |
-| **One balance, one Send** | Pick an asset, an amount (or Max) and a recipient. The wallet draws on the fewest addresses it needs, pays the gas of the ones that hold none, skips dust, and shows one review: what you send, the network fee, "N transfers". Choose addresses, fee payers, caps and every step under Advanced. |
+| **One balance, one Send** | Pick an asset, an amount (or Max) and a recipient. The wallet draws on the fewest addresses it needs, pays the gas of the ones that hold none, skips dust, and shows one review: what you send, the network fee, "N transfers". Choose addresses, fee payers, caps and every step in Send options. |
 | **Screening, no third party** | Stablecoin issuer freezes and the Chainalysis sanctions oracle, asked through *your own* RPC node, plus your own deny and allow list. |
 | **Built for scale** | Paid addresses are read from the server page by page and checked on the chain in bounded portions; every address is read again before it is signed for. Millions of addresses never sit in memory. |
 | **Safe to interrupt** | A send runs in rounds and journals what it signed before it broadcasts. Stopped half way, it resumes without paying anything twice. |

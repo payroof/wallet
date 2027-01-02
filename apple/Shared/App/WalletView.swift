@@ -11,6 +11,8 @@ struct WalletView: View {
   @State private var addingAccount = false
   @State private var editingAccount: UInt32?
   @State private var connectingProject = false
+  @State private var offeringDevice = false
+  @AppStorage(WalletStorageKey.deviceUnlockOffered.rawValue) private var deviceOffered = false
   private let toasts = WalletToasts.shared
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   private var accent: WalletAccent { model.accent(for: model.account) }
@@ -88,6 +90,9 @@ struct WalletView: View {
     .walletSheet(isPresented: $connectingProject) {
       ConnectProjectSheet { connectingProject = false }
     }
+    .walletSheet(isPresented: $offeringDevice) {
+      DeviceUnlockOffer { offeringDevice = false }
+    }
     .walletSheet(
       isPresented: Binding(
         get: {
@@ -148,7 +153,9 @@ struct WalletView: View {
       if new > old { model.feedback = nil }
     }
     .onChange(of: model.session.unlocked) { _, value in
+      if value { offerDevice() }
       if !value {
+        offeringDevice = false
         addingAccount = false
         editingAccount = nil
         connectingProject = false
@@ -165,7 +172,7 @@ struct WalletView: View {
   @ViewBuilder private var navigation: some View {
     #if os(macOS)
       NavigationSplitView {
-        WalletSidebar(section: $section, appearance: $appearance, lock: model.lock)
+        WalletSidebar(section: $section, appearance: $appearance, lock: model.lockByHand)
           .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 300)
       } detail: {
         destination(section).walletPageStatus(section)
@@ -205,6 +212,14 @@ struct WalletView: View {
           .ignoresSafeArea(.keyboard)
       }
     #endif
+  }
+  /// Face ID or Touch ID is offered once, when the wallet is first open.
+  private func offerDevice() {
+    guard !deviceOffered, model.state.settings.deviceUnlock == nil,
+      DeviceUnlock.capability().available(.biometrics)
+    else { return }
+    deviceOffered = true
+    offeringDevice = true
   }
   /// A configuration page: a sidebar destination on macOS, a Settings subpage on iOS.
   private func open(_ panel: SettingsPanel) {

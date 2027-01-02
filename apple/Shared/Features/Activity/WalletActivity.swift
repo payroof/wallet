@@ -43,7 +43,7 @@ struct WalletActivity: View {
           title: filtering ? "No matching activity" : "No activity yet",
           detail: filtering
             ? "Nothing here matches the filter."
-            : "Payments to and from this account's addresses appear here."
+            : model.state.emptyActivity(slot: model.account)
         )
         .frame(maxHeight: .infinity)
       } else {
@@ -79,15 +79,16 @@ struct WalletActivity: View {
     }
     // In the window's title bar (macOS) or navigation bar (iOS), not on the page.
     .toolbar {
-      if !all.isEmpty { ToolbarItem(placement: .navigation) { filterButton } }
-      WalletRefreshToolbarItem(
-        refreshing: model.refreshingCurrent,
-        enabled: canRefresh,
-        label: model.refreshingCurrent ? model.refreshStep?.text ?? "Refresh" : "Refresh",
-        help: "Read balances and activity for this account"
-      ) { model.refresh() }
+      WalletHeaderAccount()
+      WalletHeaderAction {
+        filterButton.disabled(all.isEmpty)
+        #if os(macOS)
+          WalletRefreshButton()
+        #endif
+      }
     }
     #if os(iOS)
+      .navigationTitle(WalletSection.activity.rawValue)
       .refreshable { if canRefresh { model.refresh() } }
     #endif
     .walletSheet(item: $selected) { item in

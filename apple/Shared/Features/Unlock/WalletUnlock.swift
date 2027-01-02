@@ -5,6 +5,7 @@ struct WalletUnlock: View {
   @State private var pin = ""
   @State private var useCustomPasscode = false
   @State private var capability = DeviceUnlock.capability()
+  @Environment(\.scenePhase) private var phase
   private var deviceUnlock: DeviceUnlockPolicy? { model.state.settings.deviceUnlock }
   /// Switches between the six-digit PIN pad and a passcode field of any length.
   private func switchEntry() {
@@ -80,7 +81,17 @@ struct WalletUnlock: View {
       if !value.isEmpty, model.feedback?.isError == true { model.feedback = nil }
     }
     .onAppear { capability = DeviceUnlock.capability() }
+    .onChange(of: asksDevice, initial: true) { _, asks in
+      guard asks else { return }
+      model.askedDevice()
+      model.run(.deviceUnlock)
+    }
     .onDisappear { pin = "" }
+  }
+  /// The system's prompt comes by itself when the app is opened.
+  private var asksDevice: Bool {
+    phase == .active && model.deviceUnlockDue && !model.busy
+      && deviceUnlock.map(capability.available) == true
   }
   private var isError: Bool { !model.busy && model.feedback?.isError == true }
   private func unlock() {

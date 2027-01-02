@@ -27,9 +27,9 @@ struct WalletSend: View {
   @State private var recentPick: LocalTransfer?
   /// Counts submitted transfers. Each one launches a paper plane off the roof.
   @State private var flights = 0
-  /// The "Advanced" section: the addresses the send draws on, fees, risk, screening.
-  @State private var showAdvanced = false
-  @State private var advanced: SendAdvancedModel?
+  /// The sheet with the addresses the send draws on, fees, limits and screening.
+  @State private var showingOptions = false
+  @State private var options: SendOptionsModel?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// The form's values and every decision drawn from them (`SendDraft`).
   private var draft: SendDraft {
@@ -80,7 +80,6 @@ struct WalletSend: View {
         if amountValid && recipientValid {
           reviewButton.transition(.opacity.combined(with: .move(edge: .top)))
         }
-        if let asset, !endpoint.isEmpty, account != nil { advancedSection(asset) }
       }
       .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: amountValid)
       .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: recipientValid)
@@ -99,15 +98,19 @@ struct WalletSend: View {
     }
     .scrollDismissesKeyboard(.interactively)
     .toolbar {
+      WalletHeaderAccount()
       WalletHeaderTitle { networkMenu }
-      // Balances decide what can be sent, so they can be read again from here.
-      WalletRefreshToolbarItem(
-        refreshing: model.refreshingCurrent,
-        enabled: !model.refreshing && !model.state.usableAssets.isEmpty,
-        label: model.refreshingCurrent ? model.refreshStep?.text ?? "Refresh" : "Refresh",
-        help: "Read balances for this account"
-      ) { model.refresh() }
+      WalletHeaderAction {
+        #if os(macOS)
+          WalletRefreshButton()
+        #endif
+        optionsButton
+      }
     }
+    #if os(iOS)
+      // Balances decide what can be sent, so they can be read again from here.
+      .refreshable { if !model.refreshing { model.refresh() } }
+    #endif
     .onAppear {
       defaults()
       takeIntent()
@@ -121,20 +124,20 @@ struct WalletSend: View {
       recentPick = nil
       // What was read before it went out is not there any more.
       model.sendLimit = nil
-      closeAdvanced()
+      closeOptions()
       flights += 1
     }
     .onChange(of: model.account) { _, _ in
       prefer = nil
       amount = ""
       model.sendLimit = nil
-      closeAdvanced()
+      closeOptions()
       defaults()
     }
     .onChange(of: assetID) { _, _ in
       amount = ""
       model.sendLimit = nil
-      closeAdvanced()
+      closeOptions()
     }
     // A new balance makes the last maximum stale.
     .onChange(of: available?.atomic) { _, _ in model.sendLimit = nil }
@@ -165,7 +168,7 @@ struct WalletSend: View {
       choosingNetwork = false
       choosingToken = false
       recentPick = nil
-      closeAdvanced()
+      closeOptions()
     }
     .walletSheet(isPresented: $choosingNetwork) {
       WalletOptionSheet(
@@ -182,6 +185,12 @@ struct WalletSend: View {
       choosingNetwork = false
       choosingToken = false
     }
+    .walletSheet(isPresented: $showingOptions) {
+      if let options, let asset {
+        SendOptions(options: options, asset: asset) { showingOptions = false }
+      }
+    }
+    .onChange(of: showingOptions) { _, shown in if !shown { options?.close() } }
     #if os(iOS)
       .sheet(isPresented: $scanning) {
         QRScanner(purpose: .address, onCancel: { scanning = false }) { value in
@@ -362,7 +371,7 @@ struct WalletSend: View {
         parts.append("\(held) \(asset.symbol) available")
       }
     } else {
-      parts.append("Balance not read yet: refresh to check")
+      parts.append("Balance not read yet")
     }
     return parts.joined(separator: " · ")
   }
@@ -541,31 +550,33 @@ struct WalletSend: View {
     .disabled(!model.canRun(.send) || !draft.valid).keyboardShortcut(.defaultAction)
   }
 
-  // MARK: Advanced
+  // MARK: Options
 
-  private func advancedSection(_ asset: WalletAsset) -> some View {
-    WalletDisclosure(
-      "Advanced", detail: "Addresses, fees, risk, screening", expanded: $showAdvanced
-    ) {
-      if let advanced { SendAdvanced(advanced: advanced, asset: asset) }
+  private var optionsButton: some View {
+    Button {
+      openOptions()
+    } label: {
+      Image(systemName: "slider.horizontal.3")
     }
-    .onChange(of: showAdvanced) { _, shown in
-      guard shown, let account else {
-        if !shown { advanced?.close() }
-        return
-      }
-      let created = advanced ?? SendAdvancedModel(worker: model.worker)
-      advanced = created
-      created.open(
-        slot: account.slot, asset: asset.id, endpoint: endpoint,
-        recipient: recipientValid ? draft.cleanRecipient : "")
-    }
+    .disabled(asset == nil || endpoint.isEmpty || account == nil)
+    .help("Addresses, fees, limits and screening")
+    .accessibilityLabel("Send options")
   }
 
-  private func closeAdvanced() {
-    showAdvanced = false
-    advanced?.close()
-    advanced = nil
+  private func openOptions() {
+    guard let account, let asset else { return }
+    amountFocused = false
+    let model = options ?? SendOptionsModel(worker: model.worker)
+    options = model
+    model.open(
+      slot: account.slot, asset: asset.id, endpoint: endpoint,
+      recipient: recipientValid ? draft.cleanRecipient : "")
+    showingOptions = true
+  }
+
+  private func closeOptions() {
+    showingOptions = false
+    options = nil
   }
 
   /// Starts on the asset (and preferred address) another screen asked for.

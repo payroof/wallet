@@ -13,13 +13,13 @@ use crate::spending::{self, FeeQuote, Mode};
 use num_bigint::BigUint;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The most gas one sweep transaction may take.
 pub const MAX_SWEEP_GAS: u32 = 10_000_000;
 /// Addresses in one sweep transaction, before splitting for gas.
 const BATCH: usize = 12;
-/// Addresses one plan collects from; the rest wait for the next.
+/// Addresses read at a time and, at most, collected by one plan; the rest wait for the next.
 const MAX_ADDRESSES: usize = 200;
 
 /// What to collect.
@@ -60,6 +60,8 @@ pub enum Left {
     FeeOnly,
     /// Its balance cannot be read: unknown, not empty.
     Unreadable,
+    /// The merchant's coin pays for others, not for this one too.
+    NoGas,
 }
 
 /// Why the merchant receives another amount than balance less fee.
@@ -118,6 +120,8 @@ pub struct Preview {
     pub payer_unchecked: usize,
     /// More addresses wait for the next collection.
     pub more: bool,
+    /// The coin (wei) the merchant lacks to collect the addresses left out as `no_gas` too.
+    pub missing_gas: Option<String>,
     pub plan: Plan,
 }
 
@@ -129,7 +133,8 @@ pub enum Problem {
     /// The factory on this chain creates other deposits than the wallet knows.
     FactoryMismatch,
     NothingToCollect,
-    /// The merchant lacks coin for the fees.
+    /// The merchant's coin does not pay to collect even one address; `needed` is the fee of
+    /// the cheapest transaction planned.
     InsufficientGas {
         needed: String,
         held: String,
@@ -207,7 +212,7 @@ async fn check_factory(http: &reqwest::Client, endpoint: &str) -> anyhow::Result
 }
 
 /// Indexes that may hold money: cached balances largest first, then the never read.
-fn candidates(project: &Project, request: &Request) -> (Vec<u32>, bool) {
+fn candidates(project: &Project, request: &Request) -> Vec<u32> {
     let holdings = project.balances.get(&request.asset);
     let mut indexes: Vec<u32> = project
         .known
@@ -226,9 +231,7 @@ fn candidates(project: &Project, request: &Request) -> (Vec<u32>, bool) {
             std::cmp::Reverse(*index),
         ))
     });
-    let more = indexes.len() > MAX_ADDRESSES;
-    indexes.truncate(MAX_ADDRESSES);
-    (indexes, more)
+    indexes
 }
 
 /// Reads the candidates' balances, less deferred fees, and screens them.
@@ -495,6 +498,80 @@ impl Simulator<'_> {
     }
 }
 
+/// A batch and the transaction that collects it.
+type Planned = (Batch, Step);
+
+/// Makes transactions of batches.
+struct Pricing<'a> {
+    simulator: &'a Simulator<'a>,
+    project: &'a Project,
+    asset: &'a str,
+    quote: &'a FeeQuote,
+}
+
+impl Pricing<'_> {
+    async fn plan(&self, batches: Vec<Batch>) -> anyhow::Result<Vec<Planned>> {
+        let simulator = self.simulator;
+        let sizes = batches
+            .iter()
+            .map(|batch| Ok(simulator.data(&batch.range, &batch.indexes)?.len() / 2))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let data_fees = data_fee::quote(simulator.http, simulator.endpoint, &sizes).await?;
+        batches
+            .into_iter()
+            .zip(data_fees)
+            .map(|(batch, data_fee)| {
+                let step = step(self.project, self.asset, self.quote, &batch, data_fee)?;
+                Ok((batch, step))
+            })
+            .collect()
+    }
+
+    /// What the merchant's coin pays for, in order, and the indexes it does not: whole batches,
+    /// then the largest deposits of the first batch that was too much.
+    async fn afford(
+        &self,
+        batches: Vec<Planned>,
+        coin: &BigUint,
+    ) -> anyhow::Result<(Vec<Planned>, BTreeSet<u32>)> {
+        let mut left = coin.clone();
+        let (mut paid, unpaid): (Vec<Planned>, Vec<Planned>) =
+            batches.into_iter().partition(|(_, step)| {
+                let fits = step.maximum_fee <= left;
+                if fits {
+                    left -= &step.maximum_fee;
+                }
+                fits
+            });
+        let mut waiting: BTreeSet<u32> = unpaid
+            .iter()
+            .flat_map(|(batch, _)| batch.indexes.iter().copied())
+            .collect();
+        let Some((batch, step)) = unpaid.first() else {
+            return Ok((paid, waiting));
+        };
+        let share = &left * BigUint::from(batch.indexes.len()) / &step.maximum_fee;
+        let mut count = usize::try_from(share)?;
+        while count > 0 {
+            let part = batch.indexes[..count].to_vec();
+            let (made, failed) = self.simulator.simulate(&batch.range, part).await?;
+            let made = self.plan(made).await?;
+            let fee = sum(made.iter().map(|(_, step)| &step.maximum_fee));
+            if failed.is_empty() && fee <= left {
+                waiting.retain(|index| !made.iter().any(|(b, _)| b.indexes.contains(index)));
+                paid.extend(made);
+                break;
+            }
+            count /= 2;
+        }
+        Ok((paid, waiting))
+    }
+}
+
+fn sum<'a>(values: impl Iterator<Item = &'a BigUint>) -> BigUint {
+    values.fold(BigUint::default(), |sum, value| sum + value)
+}
+
 /// Halves a batch the chain refuses; a single address it refuses fails.
 fn split(queue: &mut Vec<Vec<u32>>, failed: &mut Vec<u32>, mut indexes: Vec<u32>) {
     if indexes.len() == 1 {
@@ -562,44 +639,51 @@ pub async fn preview(
     crate::networks::validate_rpc(context.endpoint, context.development)?;
     let http = crate::http::client()?;
     check_chain(&http, context.endpoint, &request.chain).await?;
-    let (indexes, more) = candidates(project, request);
-    if indexes.is_empty() {
+    let waiting = candidates(project, request);
+    if waiting.is_empty() {
         return Ok(Outcome::Problem(Problem::NothingToCollect, Vec::new()));
     }
     if let Some(problem) = check_factory(&http, context.endpoint).await? {
         return Ok(Outcome::Problem(problem, Vec::new()));
     }
-    let deposits = read(project, &context, &http, &asset, &indexes).await?;
+    // What is cached may have been collected since: go on until something can be.
+    let mut parts = waiting.chunks(MAX_ADDRESSES);
     let mut excluded = Vec::new();
     let mut chosen: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     let mut ranges = BTreeMap::new();
     let mut selected = Vec::new();
-    for deposit in deposits {
-        let left = if !deposit.readable {
-            Some(Left::Unreadable)
-        } else if deposit.available == BigUint::default() {
-            Some(Left::FeeOnly)
-        } else if request.exclude.contains(&deposit.index) {
-            Some(Left::Excluded)
-        } else if !deposit.verdict.overridable {
-            Some(Left::Frozen)
-        } else if deposit.verdict.level != Level::Clean && !request.include.contains(&deposit.index)
-        {
-            Some(Left::Risk)
-        } else {
-            None
-        };
-        if let Some(left) = left {
-            excluded.push(deposit.entry(Some(left)));
-        } else {
-            chosen
-                .entry(deposit.range.from_index)
-                .or_default()
-                .push(deposit.index);
-            ranges.insert(deposit.range.from_index, deposit.range.clone());
-            selected.push(deposit);
+    while selected.is_empty()
+        && let Some(part) = parts.next()
+    {
+        for deposit in read(project, &context, &http, &asset, part).await? {
+            let left = if !deposit.readable {
+                Some(Left::Unreadable)
+            } else if deposit.available == BigUint::default() {
+                Some(Left::FeeOnly)
+            } else if request.exclude.contains(&deposit.index) {
+                Some(Left::Excluded)
+            } else if !deposit.verdict.overridable {
+                Some(Left::Frozen)
+            } else if deposit.verdict.level != Level::Clean
+                && !request.include.contains(&deposit.index)
+            {
+                Some(Left::Risk)
+            } else {
+                None
+            };
+            if let Some(left) = left {
+                excluded.push(deposit.entry(Some(left)));
+            } else {
+                chosen
+                    .entry(deposit.range.from_index)
+                    .or_default()
+                    .push(deposit.index);
+                ranges.insert(deposit.range.from_index, deposit.range.clone());
+                selected.push(deposit);
+            }
         }
     }
+    let more = parts.next().is_some();
     let simulator = Simulator {
         http: &http,
         endpoint: context.endpoint,
@@ -618,34 +702,12 @@ pub async fn preview(
         }
     }
     batches.retain(|b| b.received > BigUint::default());
-    let sum = |values: &mut dyn Iterator<Item = BigUint>| {
-        values.fold(BigUint::default(), |sum, v| sum + v)
-    };
-    let balance = sum(&mut selected.iter().map(|d| d.available.clone()));
-    let fee = sum(&mut selected
-        .iter()
-        .map(|d| d.range.terms().fee_of(&d.available)));
-    let calculated = &balance - &fee;
-    let mut included = Vec::new();
-    for deposit in selected {
-        if failing.contains(&deposit.index) {
-            excluded.push(deposit.entry(Some(Left::WouldFail)));
-        } else {
-            included.push(deposit.entry(None));
-        }
-    }
+    let (failed, selected): (Vec<Deposit>, Vec<Deposit>) = selected
+        .into_iter()
+        .partition(|d| failing.contains(&d.index));
+    excluded.extend(failed.iter().map(|d| d.entry(Some(Left::WouldFail))));
     if batches.is_empty() {
         return Ok(Outcome::Problem(Problem::NothingToCollect, excluded));
-    }
-    let received = sum(&mut batches.iter().map(|b| b.received.clone()));
-    let mut differences = Vec::new();
-    if received != calculated {
-        if !failing.is_empty() {
-            differences.push(Difference::AddressesFail);
-        }
-        if received < sum(&mut batches.iter().map(|b| b.net.clone())) || failing.is_empty() {
-            differences.push(Difference::TokenCharges);
-        }
     }
     let quote = spending::quote_fee(&http, context.endpoint, context.mode).await?;
     if let Some(cap) = &context.fee_cap
@@ -657,16 +719,58 @@ pub async fn preview(
         };
         return Ok(Outcome::Problem(problem, excluded));
     }
-    let sizes = batches
-        .iter()
-        .map(|batch| Ok(simulator.data(&batch.range, &batch.indexes)?.len() / 2))
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    let data_fees = data_fee::quote(&http, context.endpoint, &sizes).await?;
-    let steps = batches
-        .iter()
-        .zip(data_fees)
-        .map(|(batch, data_fee)| step(project, &request.asset, &quote, batch, data_fee))
-        .collect::<anyhow::Result<Vec<_>>>()?;
+    let pricing = Pricing {
+        simulator: &simulator,
+        project,
+        asset: &request.asset,
+        quote: &quote,
+    };
+    let batches = pricing.plan(batches).await?;
+    let coin = parse_quantity(
+        &rpc(
+            &http,
+            context.endpoint,
+            "eth_getBalance",
+            json!([project.merchant, "latest"]),
+        )
+        .await?,
+    )?;
+    let all_fees = sum(batches.iter().map(|(_, step)| &step.maximum_fee));
+    let least = batches.iter().map(|(_, s)| s.maximum_fee.clone()).min();
+    let (paid, unpaid) = pricing.afford(batches, &coin).await?;
+    if paid.is_empty() {
+        let needed = least.unwrap_or_default();
+        let problem = Problem::InsufficientGas {
+            missing: (&needed - &coin).to_string(),
+            needed: needed.to_string(),
+            held: coin.to_string(),
+        };
+        return Ok(Outcome::Problem(problem, excluded));
+    }
+    let missing_gas = (!unpaid.is_empty()).then(|| (&all_fees - &coin).to_string());
+    let (waiting, selected): (Vec<Deposit>, Vec<Deposit>) = selected
+        .into_iter()
+        .partition(|d| unpaid.contains(&d.index));
+    excluded.extend(waiting.iter().map(|d| d.entry(Some(Left::NoGas))));
+    let (batches, steps): (Vec<Batch>, Vec<Step>) = paid.into_iter().unzip();
+    // What fails is part of the calculation, so that the difference is explained.
+    let counted = || failed.iter().chain(&selected);
+    let balance = sum(counted().map(|d| &d.available));
+    let fee = counted().fold(BigUint::default(), |fee, d| {
+        fee + d.range.terms().fee_of(&d.available)
+    });
+    let calculated = &balance - &fee;
+    let received = sum(batches.iter().map(|b| &b.received));
+    let mut differences = Vec::new();
+    if received != calculated {
+        if !failing.is_empty() {
+            differences.push(Difference::AddressesFail);
+        }
+        if received < sum(batches.iter().map(|b| &b.net)) || failing.is_empty() {
+            differences.push(Difference::TokenCharges);
+        }
+    }
+    let included: Vec<Entry> = selected.iter().map(|d| d.entry(None)).collect();
     let mut plan = Plan {
         network: request.chain.clone(),
         asset: request.asset.clone(),
@@ -700,23 +804,6 @@ pub async fn preview(
         };
         return Ok(Outcome::Problem(problem, excluded));
     }
-    let coin = parse_quantity(
-        &rpc(
-            &http,
-            context.endpoint,
-            "eth_getBalance",
-            json!([project.merchant, "latest"]),
-        )
-        .await?,
-    )?;
-    if coin < plan.maximum_fee {
-        let problem = Problem::InsufficientGas {
-            needed: plan.maximum_fee.to_string(),
-            missing: (&plan.maximum_fee - &coin).to_string(),
-            held: coin.to_string(),
-        };
-        return Ok(Outcome::Problem(problem, excluded));
-    }
     let mut rates: Vec<Rate> = Vec::new();
     for entry in &included {
         if !rates
@@ -747,6 +834,7 @@ pub async fn preview(
             excluded,
             payer_unchecked,
             more,
+            missing_gas,
             plan,
         }),
         quote.priority,

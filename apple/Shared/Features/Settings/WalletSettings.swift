@@ -16,6 +16,9 @@ struct SettingsPage: View {
       case .project: ProjectSettings()
       }
     }
+    #if os(macOS)
+      .toolbar { if panel == .project { WalletHeaderAccount() } }
+    #endif
   }
 }
 
@@ -52,6 +55,15 @@ struct SettingsPage: View {
             }
             .accessibilityLabel("All settings")
           }
+        }
+        // The pages' own corner: the account whose project it is, Lock, or what Networks adds.
+        switch panel {
+        case .root:
+          WalletHeaderAccount()
+          WalletHeaderAction { WalletLockButton() }
+        case .security: WalletHeaderAction { WalletLockButton() }
+        case .project: WalletHeaderAccount(trailing: true)
+        case .networks: ToolbarItemGroup {}
         }
       }
       .navigationTitle(panel.title)
@@ -101,8 +113,6 @@ struct SettingsPage: View {
               } ?? "Not connected")
           }
         }
-        WalletAction(title: "Lock", icon: "lock", role: .secondary) { model.lock() }
-          .accessibilityHint("Hides your wallet until you unlock it again")
         VStack(spacing: 8) {
           PayroofMark(size: 34)
           Text(version).font(.caption).foregroundStyle(WalletTheme.muted)

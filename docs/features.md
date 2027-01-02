@@ -26,7 +26,7 @@ Recovery words ──▶ encrypted local vault ──▶ local signing ──▶
   says what you send, what the network fee is and how many transfers it takes. The wallet
   draws on the fewest addresses it needs, pays the gas of addresses that hold none, skips dust
   and holds back sources screening flags. Exact atomic amounts, local signing, receipts
-  tracked automatically; an interrupted send resumes without paying twice. Advanced exposes
+  tracked automatically; an interrupted send resumes without paying twice. Send options expose
   the addresses, fee payers, caps and every step. QR codes on Receive. See
   [send.md](send.md).
 - **Your configuration**: networks, RPC endpoints (the others are fallbacks),
@@ -52,8 +52,8 @@ Recovery words ──▶ encrypted local vault ──▶ local signing ──▶
   the network's simulation, the fee, the maximum gas and every address left out and why,
   then confirm. A payer that wasn't checked is shown as "Not checked". An interrupted
   collection resumes.
-- **Security**: Argon2id-wrapped vault, six-digit PIN or passcode, optional Face ID
-  / Touch ID, auto-lock. Recovery words are shown again only with the PIN (Security), to copy (the clipboard clears in a minute), save to a file or show as a
+- **Security**: Argon2id-wrapped vault, six-digit PIN or passcode, Face ID
+  / Touch ID (offered once after setup, asked for by itself when the app is opened), auto-lock. Recovery words are shown again only with the PIN (Security), to copy (the clipboard clears in a minute), save to a file or show as a
   QR code. Opening a wallet can scan that QR code on another device.
 
 Only EVM chains are supported. The API is never needed to derive, check balances

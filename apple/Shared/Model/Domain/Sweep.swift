@@ -32,6 +32,7 @@ enum SweepLeft: String, Decodable, Sendable {
   case wouldFail = "would_fail"
   case feeOnly = "fee_only"
   case unreadable
+  case noGas = "no_gas"
   var text: String {
     switch self {
     case .excluded: "Left out by you"
@@ -40,6 +41,7 @@ enum SweepLeft: String, Decodable, Sendable {
     case .wouldFail: "The network says it would fail"
     case .feeOnly: "Only a fee owed is on it"
     case .unreadable: "Its balance can't be read"
+    case .noGas: "No coin left for its network fee"
     }
   }
 }
@@ -114,13 +116,18 @@ struct SweepPreview: Decodable, Equatable, Sendable {
   var excluded: [SweepEntry]
   var payerUnchecked: Int
   var more: Bool
+  /// The coin missing to collect the addresses left out for lack of it, in atomic units.
+  var missingGas: String?
   var plan: SendPlan
+  /// Whether money stays behind that another collection can take.
+  var leavesSome: Bool { more || missingGas != nil }
   enum CodingKeys: String, CodingKey {
     case chain, asset, recipient, rates, balance, fee, calculated, received, differences
     case included, excluded, more, plan
     case maximumGasFee = "maximum_gas_fee"
     case expectedGasFee = "expected_gas_fee"
     case payerUnchecked = "payer_unchecked"
+    case missingGas = "missing_gas"
   }
   /// Why the amount that arrives differs from balance less fee, in words.
   var differenceReasons: [String] {
@@ -159,5 +166,7 @@ struct SweepReview: Equatable, Sendable {
 struct SweepRefusal: Equatable, Sendable {
   var selection: SweepSelection
   var message: String
+  /// The address to add coin to, when that is what is missing.
+  var fund: String?
   var excluded: [SweepEntry]
 }

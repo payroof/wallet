@@ -28,8 +28,8 @@ struct ActivityRow: View {
       VStack(alignment: .leading, spacing: 2) {
         Text(look.title).font(.callout.weight(.medium)).lineLimit(1)
         Text("\(look.counterpart.role) \(other) · \(look.network)")
+          // Cut at the end: the mark above says the network too, and an address stays whole.
           .font(.caption).foregroundStyle(WalletTheme.muted).lineLimit(1)
-          .truncationMode(.middle)
       }
       Spacer(minLength: 8)
       VStack(alignment: .trailing, spacing: 3) {

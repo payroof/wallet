@@ -106,6 +106,8 @@ pub enum Edit {
         /// See [`Settings::max_total_fee`].
         max_total_fee: Option<String>,
     },
+    /// Returns every setting to its default.
+    Reset,
     /// Turns paying the gas of addresses that hold none on or off.
     SetGasHelp {
         /// Whether to pay it.
@@ -156,6 +158,7 @@ impl Settings {
                 next.max_fee_per_gas = max_fee_per_gas;
                 next.max_total_fee = max_total_fee;
             }
+            Edit::Reset => next = Self::default(),
             Edit::SetGasHelp { enabled } => next.gas_help = enabled,
             Edit::SetGasPayers { chain, slot, paths } => {
                 let account = account(slot);

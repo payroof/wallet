@@ -80,6 +80,9 @@ struct CollectSheet: View {
   private func refused(_ refusal: SweepRefusal) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       WalletNote(refusal.message, tone: .warning, icon: "exclamationmark.triangle")
+      if let fund = refusal.fund {
+        WalletCard(padding: 12) { PublicValue(label: "First address", value: fund) }
+      }
       if !refusal.excluded.isEmpty, let chosen {
         WalletCard(padding: 12) {
           VStack(alignment: .leading, spacing: 0) {

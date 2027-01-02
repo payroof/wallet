@@ -36,13 +36,13 @@ extension SendProblem {
         "No address holds enough \(coin.symbol) for the network fee. Add about \(ExactAmount.rounded(needed, decimals: coin.decimals, rounding: .up)) \(coin.symbol) to any of your addresses."
     case .feeBudget(_, let needed):
       return
-        "Your fee budget is too small: one transfer alone needs up to \(ExactAmount.rounded(needed, decimals: coin.decimals, rounding: .up)) \(coin.symbol). Raise it under Advanced."
+        "Your fee budget is too small: one transfer alone needs up to \(ExactAmount.rounded(needed, decimals: coin.decimals, rounding: .up)) \(coin.symbol). Raise it in Send options."
     case .notWorthFee(let held):
       return
-        "The network fee would take too much of these \(ExactAmount.short(held, decimals: asset.decimals)) \(asset.symbol). Wait for more, or allow a larger share under Advanced."
+        "The network fee would take too much of these \(ExactAmount.short(held, decimals: asset.decimals)) \(asset.symbol). Wait for more, or allow a larger share in Send options."
     case .feeAboveCap:
       return
-        "The network fee is above your limit right now. Try again later or raise the limit under Advanced."
+        "The network fee is above your limit right now. Try again later or raise the limit in Send options."
     case .noAddresses:
       return "This account has no addresses yet."
     }

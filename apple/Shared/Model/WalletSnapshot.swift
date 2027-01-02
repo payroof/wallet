@@ -149,6 +149,14 @@ struct WalletSnapshot: Sendable {
 
 extension WalletSnapshot {
   /// The project of the account at `slot`. An account only ever has one.
+  /// What an empty list of activity says: payments of a project's customers are not in it.
+  func emptyActivity(slot: UInt32?) -> String {
+    guard let slot, let project = project(slot: slot), project.known > 0 else {
+      return "Transfers to and from this account's own addresses appear here."
+    }
+    return
+      "Customers' payments arrive at the project's addresses: they count in the balance and are under Settings, Project."
+  }
   func project(slot: UInt32) -> ProjectSummary? { paymentProjects.first { $0.slot == slot } }
   func project(id: String) -> ProjectSummary? { paymentProjects.first { $0.id == id } }
 }

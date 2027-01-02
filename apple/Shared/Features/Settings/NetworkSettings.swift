@@ -17,30 +17,17 @@ struct NetworkSettings: View {
       WalletSearchField(prompt: "Search \(model.state.assets.count) tokens", text: $query)
     }
   }
-  @ViewBuilder private func addActions(expand: Bool) -> some View {
-    WalletAction(title: "Add network", icon: "network", secondary: true, expand: expand) {
-      configuring = .network(nil)
-    }.disabled(model.busy)
-    WalletAction(title: "Add token", icon: "plus", secondary: true, expand: expand) {
+  @ViewBuilder private var addActions: some View {
+    Button("Add network", systemImage: "network") { configuring = .network(nil) }
+      .disabled(model.busy)
+    Button("Add token", systemImage: "circle.hexagongrid") {
       configuring = .asset(nil, chain: nil)
-    }.disabled(model.busy || model.state.networks.isEmpty)
+    }
+    .disabled(model.busy || model.state.networks.isEmpty)
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      #if os(iOS)
-        // A phone is too narrow for all three on one line: search first, then the two
-        // actions sharing the width.
-        VStack(spacing: 10) {
-          search
-          HStack(spacing: 10) { addActions(expand: true) }
-        }
-      #else
-        HStack(spacing: 8) {
-          search
-          Spacer(minLength: 0)
-          addActions(expand: false)
-        }
-      #endif
+      search
       ProviderKeys()
       if model.state.networks.isEmpty {
         WalletEmptyState(icon: "network", title: "No networks")
@@ -61,6 +48,17 @@ struct NetworkSettings: View {
       }
     }
     .walletDismissOnLock { configuring = nil }
+    .toolbar {
+      WalletHeaderAction {
+        Menu {
+          addActions
+        } label: {
+          Image(systemName: "plus")
+        }
+        .menuIndicator(.hidden)
+        .help("Add a network or token").accessibilityLabel("Add a network or token")
+      }
+    }
   }
 
   private func tokens(_ network: WalletNetwork) -> [WalletAsset] {

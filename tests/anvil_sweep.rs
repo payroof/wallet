@@ -342,6 +342,45 @@ fn one_failing_address_is_left_out_and_the_others_are_collected() {
 }
 
 #[test]
+fn the_gas_there_is_collects_the_largest_deposits_first() {
+    let shop = Shop::new(0);
+    let token = shop.anvil.deploy("Token", false, false);
+    for (index, amount) in [(0, 100), (1, 400), (2, 300), (3, 200)] {
+        shop.pay(Some(&token), index, amount);
+    }
+    let asset = token_id(&token);
+    shop.check(std::slice::from_ref(&asset), 4);
+    let fund = |wei: u128| {
+        shop.anvil.rpc(
+            "anvil_setBalance",
+            json!([shop.merchant, format!("0x{wei:x}")]),
+        );
+    };
+    let needed = num(&preview_of(&shop.preview(&asset))["maximum_gas_fee"]);
+    fund(1);
+    let answer = shop.preview(&asset);
+    assert_eq!(answer["problem"]["code"], "insufficient_gas", "{answer}");
+    fund(needed * 3 / 5);
+    let answer = shop.preview(&asset);
+    let preview = preview_of(&answer);
+    assert_eq!(indexes(&preview["included"]), [1, 2]);
+    assert_eq!(indexes(&preview["excluded"]), [0, 3]);
+    assert_eq!(preview["excluded"][0]["left"], "no_gas");
+    assert_eq!(num(&preview["received"]), 700);
+    assert_eq!(preview["differences"], json!([]));
+    assert!(num(&preview["missing_gas"]) > 0, "{answer}");
+    assert_eq!(shop.collect(&Arc::new(Journal::default()))["failed"], 0);
+    // The rest, without reading the balances again.
+    fund(ONE);
+    let answer = shop.preview(&asset);
+    let preview = preview_of(&answer);
+    assert_eq!(indexes(&preview["included"]), [0, 3]);
+    assert_eq!(preview["missing_gas"], Value::Null);
+    assert_eq!(shop.collect(&Arc::new(Journal::default()))["failed"], 0);
+    assert_eq!(shop.anvil.token_balance(&token, &shop.merchant), 1_000);
+}
+
+#[test]
 fn many_addresses_take_several_transactions_and_a_crash_after_the_journal_pays_once() {
     let shop = Shop::new(0);
     let token = shop.anvil.deploy("Token", false, false);

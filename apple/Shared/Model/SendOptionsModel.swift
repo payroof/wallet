@@ -1,10 +1,10 @@
 import Foundation
 
-/// The state behind a send's "Advanced" section: the user's send settings, the sources the
+/// The state behind the send options: the user's send settings, the sources the
 /// core has read (to include or leave out), and the screening list. It decides nothing
 /// about money: which sources are used, what is dust and who is risky all come from the
 /// core.
-@MainActor @Observable final class SendAdvancedModel {
+@MainActor @Observable final class SendOptionsModel {
   private(set) var settings: SendSettings?
   private(set) var entries: [ScreeningEntry] = []
   private(set) var view: SendSourcesView?
@@ -104,6 +104,17 @@ import Foundation
       }
     }
   }
+
+  /// Both fee limits at once, in wei: the core keeps them together.
+  func setFeeLimits(perGas: String?, total: String?) {
+    edit([
+      "op": .text("fee_limits"), "max_fee_per_gas": perGas.map { .text($0) } ?? .none,
+      "max_total_fee": total.map { .text($0) } ?? .none,
+    ])
+  }
+
+  /// Returns the settings to automatic. The screening list stays.
+  func restore() { edit(["op": .text("reset")]) }
 
   func screening(_ change: [String: SendEditValue]) {
     Task {

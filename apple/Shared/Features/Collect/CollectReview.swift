@@ -30,6 +30,11 @@ struct CollectReview: View {
             "More addresses hold money than one collection takes. Collect again afterwards.",
             tone: .accent, icon: "tray.full")
         }
+        if let missing = preview.missingGas {
+          WalletNote(
+            "The first address can't pay the network fee of every deposit. Add \(model.state.feeAmount(missing, chain: plan.network)) to it to collect the rest, or collect again afterwards.",
+            tone: .warning, icon: "fuelpump")
+        }
         if preview.payerUnchecked > 0 {
           WalletNote(
             "\(preview.payerUnchecked) \(preview.payerUnchecked == 1 ? "address has" : "addresses have") a payer that was not checked.",

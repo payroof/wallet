@@ -611,11 +611,7 @@ impl Run {
 
     /// The node's record of a transaction, mined or not; null when it has none.
     async fn look_up(&self, http: &reqwest::Client, hash: &str) -> anyhow::Result<Value> {
-        let method = "eth_getTransactionByHash";
-        match rpc(http, &self.endpoint, method, json!([hash])).await {
-            Err(error) if error.is::<Rejected>() => Ok(Value::Null),
-            answer => answer,
-        }
+        node::look_up(http, &self.endpoint, "eth_getTransactionByHash", hash).await
     }
 
     /// The next waiting steps whose dependencies are mined; steps whose dependency failed

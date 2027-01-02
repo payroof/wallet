@@ -25,10 +25,12 @@ only show it. The same code is available to any Rust program: see the README.
 If the app closes or the network drops mid-way, Home offers **Review and continue**. What
 went out stays sent, and nothing is ever sent twice (see [Resuming](#resuming)).
 
-Under **Advanced** on the Send screen: which addresses the send draws on (switch any on or
-off; risk badges say why one is held back, and you may override), who pays the network fee,
-fee caps and a fee budget, the smallest balance worth moving, how much is read and sent at a
-time, and your deny and allow list. In the review, **Details** shows every step: what it
+**Send options**, the sliders in the header of Send, hold what a plain send never needs. Each
+section is folded and says what is chosen now: the addresses the send draws on (switch any on or
+off; risk badges say why one is held back, and you may override), who pays the network fee, limits
+(the largest share a fee may take, the smallest balance worth moving, a fee cap and a fee budget),
+screening with your deny and allow list, and how much is read and sent at a time. **Reset** makes
+everything automatic again. In the review, **Details** shows every step: what it
 does, from which address to which, its gas, whether the chain already simulated it, its
 nonce once signed. Before you confirm, a step's gas limit, and who pays for it, can be
 changed.
@@ -40,8 +42,8 @@ changed.
 | Sources | Everything the account holds of the asset, largest balances first, and only as many as the amount needs. Max uses them all, up to `max_sources` per send (default 200); the review says when more are waiting, and sending again takes the next ones. |
 | One address is enough | When one address covers the whole amount, it is used alone, preferring one that pays its own fee. |
 | Own gas | A source holding enough coin for its own transfer pays its own fee. |
-| No gas | A source holding a token but no coin is paid for by a **gas payer**: with a signed permission when the token supports one (EIP-3009, then EIP-2612), else with a top-up of the exact coin its transfer needs. The account's own addresses pay first, the one with the most coin before the others. When they cannot pay for everything, payment addresses that hold coin do too: a customer who paid in the coin left the gas for the tokens of the others (addresses screening flags never pay). Or name the payers under Advanced, payment addresses included; the choice counts for that network and account. Several may share the load. No payer can afford it: that source is left out; when an exact amount needs it, the answer says how much can go now and how much coin the rest lacks; and when nothing can be sent, a plain "no address holds enough coin to pay the network fee". |
-| Dust | A source whose transfer fee is more than `max_fee_percent` (25) of what it holds is left out, using the coin's and the asset's prices for tokens. A figure under Advanced sets a smallest balance too. |
+| No gas | A source holding a token but no coin is paid for by a **gas payer**: with a signed permission when the token supports one (EIP-3009, then EIP-2612), else with a top-up of the exact coin its transfer needs. The account's own addresses pay first, the one with the most coin before the others. When they cannot pay for everything, payment addresses that hold coin do too: a customer who paid in the coin left the gas for the tokens of the others (addresses screening flags never pay). Or name the payers in Send options, payment addresses included; the choice counts for that network and account. Several may share the load. No payer can afford it: that source is left out; when an exact amount needs it, the answer says how much can go now and how much coin the rest lacks; and when nothing can be sent, a plain "no address holds enough coin to pay the network fee". |
+| Dust | A source whose transfer fee is more than `max_fee_percent` (25) of what it holds is left out, using the coin's and the asset's prices for tokens. A limit in Send options sets a smallest balance too. |
 | Data fee | OP Stack networks (Base, Optimism) charge for a transaction's data on top of its gas. The network's `GasPriceOracle` states the most it can be; twice that is set aside in Max, in top-ups and in every maximum fee, and only what is used is charged. An operator fee, which none of the preset networks charges, is not counted. |
 | Fees | `max_fee_per_gas` refuses to plan above a fee cap per gas; `max_total_fee` bounds the worst-case fees of one plan. |
 | Screening | Sources flagged or blocked are held back by default (below). |
@@ -83,8 +85,11 @@ Payroof: the addresses come from `payments.json`.
 * The preview names the recipient, the fee recipient and rate, the balance, the fee, the
   calculated net, what the merchant really receives (from a simulation), the maximum gas cost
   and every address left out with its reason: excluded by the owner, flagged, frozen, would
-  fail, or only a deferred fee left. Where calculated and received differ (a token that
+  fail, only a deferred fee left, or no coin left to pay for it. Where calculated and received differ (a token that
   charges for transfers, addresses that fail) it says why.
+* When the merchant's coin does not pay for everything, the preview takes the largest deposits it
+  pays for and says how much coin is missing for the others. There is a refusal only when it pays
+  for none.
 * The factory must be the one the wallet derives addresses with, with both the expected runtime
   code and deposit creation code hash. The chain simulates each batch before the preview and again before signing; a
   batch that would now pay less than reviewed, or need more gas, is not signed.
